@@ -292,18 +292,22 @@ def render_deploy_card(m, config):
 
 def render_cli_card(config):
     base_url = config["base_url"].rstrip("/")
+    pip_cmd = "pip install tokenbench && tokenbench"
     unix_cmd = f"curl -sL {base_url}/tokenbench.py | python3 -"
     win_cmd = f"irm {base_url}/tokenbench.py | python -"
     return f"""
   <div class="card" style="margin:24px 0;border-color:rgba(16,185,129,0.4);">
     <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:6px;">
-      <h2 style="margin-bottom:0;">🖥️ Check Your Local GPU in Terminal (Zero-Install CLI)</h2>
-      <span class="badge badge-green" style="margin-bottom:0;">Zero Dependencies · Python 3</span>
+      <h2 style="margin-bottom:0;">🖥️ Check Your Local GPU in Terminal (CLI &amp; PyPI)</h2>
+      <a href="https://pypi.org/project/tokenbench/" target="_blank" rel="noopener" class="badge badge-green" style="margin-bottom:0;text-decoration:none;">PyPI: pip install tokenbench · Zero Dependencies ↗</a>
     </div>
-    <p style="color:var(--muted);font-size:0.9rem;margin-bottom:14px;">Auto-detects your NVIDIA GPU (<code>nvidia-smi</code>) or Apple Silicon Unified Memory and prints which Llama, Qwen, DeepSeek, Gemma, and Mistral models fit—with exact <code>ollama run</code> and <code>vllm serve</code> commands. Supports <code>--vram 24 --ctx 32768 --live</code>.</p>
+    <p style="color:var(--muted);font-size:0.9rem;margin-bottom:14px;">Install from <a href="https://pypi.org/project/tokenbench/" target="_blank" rel="noopener">PyPI</a> or run instantly without installing—auto-detects NVIDIA (<code>nvidia-smi</code>), Apple Silicon Unified Memory, or Windows GPUs and generates exact <code>ollama run</code> and <code>vllm serve</code> commands (<code>--vram 24 --ctx 32768 --live</code>).</p>
+    <div style="margin-bottom:14px;">
+      {render_cmd_box("Install via PyPI (Linux / macOS / Windows)", pip_cmd)}
+    </div>
     <div class="grid-2" style="margin:0;gap:14px;">
-      {render_cmd_box("Linux / macOS (Terminal)", unix_cmd)}
-      {render_cmd_box("Windows (PowerShell)", win_cmd)}
+      {render_cmd_box("Run Instantly — Linux / macOS (No Install)", unix_cmd)}
+      {render_cmd_box("Run Instantly — Windows PowerShell (No Install)", win_cmd)}
     </div>
   </div>"""
 
@@ -523,6 +527,16 @@ def fetch_models():
         if input_1m < 0 or output_1m < 0:
             continue
 
+        cache_read_1m = None
+        raw_cache_read = pricing.get("input_cache_read")
+        if raw_cache_read not in (None, ""):
+            try:
+                cr = round(float(raw_cache_read) * 1_000_000, 4)
+                if 0 <= cr < input_1m:
+                    cache_read_1m = cr
+            except (ValueError, TypeError):
+                pass
+
         context_length = int(item.get("context_length") or 4096)
         slug = slugify(model_id)
         if not slug or slug in seen_slugs:
@@ -531,6 +545,7 @@ def fetch_models():
 
         provider = clean_provider(model_id)
         raw_prov = model_id.split("/")[0].lstrip("~").lower() if "/" in model_id else "other"
+        supports_batch = raw_prov in ("openai", "anthropic", "google", "mistralai", "x-ai", "deepseek")
         params_b = estimate_params_b(model_id, name)
         open_weight = is_open_weight(model_id, name)
         is_secondary = any(k in model_id.lower() for k in [":batch", ":free", "-image", "-audio", "-realtime", "guard", "safeguard"]) or model_id.startswith("~")
@@ -558,6 +573,8 @@ def fetch_models():
             "vram_int4": round(params_b * 0.65, 1),
             "input_1m": input_1m,
             "output_1m": output_1m,
+            "cache_read_1m": cache_read_1m,
+            "supports_batch": supports_batch,
             "blended_1m": round((input_1m * 0.7) + (output_1m * 0.3), 4),
             "context_length": context_length,
             "description": (item.get("description") or f"Live API token pricing, VRAM requirements, and Cloud GPU break-even analysis for {name}.")[:280],
@@ -1069,6 +1086,26 @@ def build_model_page(m, all_models, config, updated_str):
         for x in related
     )
 
+    cache_val = m.get("cache_read_1m")
+    if cache_val is not None and m["input_1m"] > 0:
+        cache_fmt = format_price(cache_val)
+        cache_pct_off = round((1.0 - (cache_val / m["input_1m"])) * 100)
+        cache_row_html = (
+            f'\n      <div class="stat-row">\n'
+            f'        <span>Cached Input Price (per 1M tokens)</span>\n'
+            f'        <strong style="color:var(--accent-green)">{cache_fmt} <small style="color:var(--muted);font-weight:400;">({cache_pct_off}% off input)</small></strong>\n'
+            f'      </div>'
+        )
+        cache_slider_html = (
+            '\n      <div class="slider-group">\n'
+            '        <label><span>Prompt Cache Hit Rate (Live Cache Read)</span> <span id="cacheVal">0% (no caching)</span></label>\n'
+            '        <input type="range" id="cacheSlider" min="0" max="90" step="5" value="0" oninput="recalc()" />\n'
+            '      </div>'
+        )
+    else:
+        cache_row_html = ""
+        cache_slider_html = ""
+
     page = shared_head(title, desc, canonical, config, json_ld)
     page += shared_nav(prefix="../", config=config)
     page += f"""
@@ -1095,7 +1132,7 @@ def build_model_page(m, all_models, config, updated_str):
       <div class="slider-group">
         <label><span>Output Tokens per Day</span> <span id="outVal">500,000</span></label>
         <input type="range" id="outSlider" min="50000" max="{out_max}" step="50000" value="500000" oninput="recalc()" />
-      </div>
+      </div>{cache_slider_html}
 
       <div id="mixInfo" style="color:var(--muted);font-size:0.84rem;margin:-8px 0 14px;">Mix: 80% input / 20% output · Blended API rate: —</div>
 
@@ -1116,6 +1153,10 @@ def build_model_page(m, all_models, config, updated_str):
       <div class="stat-row">
         <span>Estimated Monthly API Cost (30 days)</span>
         <strong id="monthlyCost" class="price-big">$0.00</strong>
+      </div>
+      <div class="stat-row">
+        <span>vs. Flat Coding Plans ($20 / $100 / $200)</span>
+        <strong id="planCompare" style="font-size:0.88rem;">—</strong>
       </div>
       <div class="stat-row">
         <span>{gpu_row_label}<small id="gpuBreakdown" style="display:block;color:var(--muted);font-size:0.8rem;font-weight:400;"></small></span>
@@ -1149,7 +1190,7 @@ def build_model_page(m, all_models, config, updated_str):
       <div class="stat-row">
         <span>Input Price (per 1M tokens)</span>
         <strong>{in_fmt}</strong>
-      </div>
+      </div>{cache_row_html}
       <div class="stat-row">
         <span>Output Price (per 1M tokens)</span>
         <strong>{out_fmt}</strong>
@@ -1194,6 +1235,7 @@ def build_model_page(m, all_models, config, updated_str):
   const MODEL_NAME = {json.dumps(m['name'])};
   const CANONICAL_URL = {json.dumps(canonical)};
   const IN_RATE = {m['input_1m']};
+  const CACHE_READ_RATE = {cache_val if cache_val is not None else 'null'};
   const OUT_RATE = {m['output_1m']};
   const GPU_HOURLY = {gpu['hourly_usd']};
   const GPU_MONTHLY = {round(daily_gpu_cost * 30, 2)};
@@ -1202,6 +1244,8 @@ def build_model_page(m, all_models, config, updated_str):
     const p = new URLSearchParams(window.location.search);
     if (p.get('in')) document.getElementById('inSlider').value = p.get('in');
     if (p.get('out')) document.getElementById('outSlider').value = p.get('out');
+    const cacheEl = document.getElementById('cacheSlider');
+    if (cacheEl && p.get('cache')) cacheEl.value = p.get('cache');
     if (p.get('util')) document.getElementById('utilSlider').value = p.get('util');
     if (p.get('ops')) document.getElementById('opsSlider').value = p.get('ops');
     recalc();
@@ -1209,16 +1253,27 @@ def build_model_page(m, all_models, config, updated_str):
   function recalc() {{
     const inTok = parseFloat(document.getElementById('inSlider').value);
     const outTok = parseFloat(document.getElementById('outSlider').value);
+    const cacheEl = document.getElementById('cacheSlider');
+    const cachePct = (cacheEl && CACHE_READ_RATE !== null) ? parseFloat(cacheEl.value) : 0;
     const utilPct = parseFloat(document.getElementById('utilSlider').value);
     const opsMo = parseFloat(document.getElementById('opsSlider').value);
     document.getElementById('inVal').textContent = inTok.toLocaleString();
     document.getElementById('outVal').textContent = outTok.toLocaleString();
 
+    if (cacheEl && CACHE_READ_RATE !== null) {{
+      document.getElementById('cacheVal').textContent = cachePct > 0
+        ? `${{cachePct}}% hit ($${{CACHE_READ_RATE.toFixed(4).replace(/\\.?0+$/, '')}}/1M cached)`
+        : '0% (no caching)';
+    }}
+    const effInRate = (CACHE_READ_RATE !== null && cachePct > 0)
+      ? ((1 - cachePct / 100) * IN_RATE) + ((cachePct / 100) * CACHE_READ_RATE)
+      : IN_RATE;
+
     const totalTok = Math.max(1, inTok + outTok);
     const inPct = Math.round((inTok / totalTok) * 100);
     const outPct = 100 - inPct;
-    const blendedRate = ((inTok * IN_RATE) + (outTok * OUT_RATE)) / totalTok;
-    document.getElementById('mixInfo').textContent = `Mix: ${{inPct}}% input / ${{outPct}}% output · Blended API rate: $${{blendedRate.toFixed(2)}}/1M tokens`;
+    const blendedRate = ((inTok * effInRate) + (outTok * OUT_RATE)) / totalTok;
+    document.getElementById('mixInfo').textContent = `Mix: ${{inPct}}% input / ${{outPct}}% output · Blended API rate: $${{blendedRate.toFixed(2)}}/1M tokens` + (cachePct > 0 ? ` (${{cachePct}}% cached)` : '');
 
     const effActiveHr = GPU_HOURLY / (utilPct / 100);
     const adjGpuMonthly = (GPU_MONTHLY / (utilPct / 100)) + opsMo;
@@ -1229,10 +1284,24 @@ def build_model_page(m, all_models, config, updated_str):
       ? `$${{opsMo.toLocaleString()}}/mo (drivers, scaling, storage)`
       : '$0/mo';
 
-    const daily = ((inTok / 1e6) * IN_RATE) + ((outTok / 1e6) * OUT_RATE);
+    const daily = ((inTok / 1e6) * effInRate) + ((outTok / 1e6) * OUT_RATE);
     const monthly = daily * 30;
     document.getElementById('dailyCost').textContent = '$' + daily.toLocaleString(undefined, {{minimumFractionDigits: 2, maximumFractionDigits: 2}});
     document.getElementById('monthlyCost').textContent = '$' + monthly.toLocaleString(undefined, {{minimumFractionDigits: 2, maximumFractionDigits: 2}});
+
+    const planEl = document.getElementById('planCompare');
+    if (planEl) {{
+      if (monthly < 20) {{
+        planEl.innerHTML = `<span style="color:var(--accent-green)">API saves $${{(20 - monthly).toFixed(2)}}/mo vs $20 Pro plan</span>`;
+      }} else if (monthly < 100) {{
+        planEl.textContent = `$${{(monthly - 20).toFixed(2)}} above $20 plan · cheaper than $100 tier`;
+      }} else if (monthly < 200) {{
+        planEl.textContent = `$${{(monthly - 100).toFixed(2)}} above $100 tier · cheaper than $200 tier`;
+      }} else {{
+        planEl.innerHTML = `<span style="color:var(--warn)">Exceeds $200/mo plan — check GPU break-even</span>`;
+      }}
+    }}
+
     document.getElementById('gpuMonthlyCost').textContent = '$' + adjGpuMonthly.toLocaleString(undefined, {{minimumFractionDigits: 2, maximumFractionDigits: 2}}) + '/mo';
     document.getElementById('gpuBreakdown').textContent = (utilPct === 100 && opsMo === 0)
       ? `1× dedicated GPU 24/7 @ $${{GPU_HOURLY.toFixed(2)}}/hr`
@@ -1258,9 +1327,11 @@ def build_model_page(m, all_models, config, updated_str):
   function copyCalcLink(btn) {{
     const inTok = document.getElementById('inSlider').value;
     const outTok = document.getElementById('outSlider').value;
+    const cacheEl = document.getElementById('cacheSlider');
+    const cache = (cacheEl && CACHE_READ_RATE !== null) ? cacheEl.value : '0';
     const util = document.getElementById('utilSlider').value;
     const ops = document.getElementById('opsSlider').value;
-    const url = CANONICAL_URL + '?in=' + inTok + '&out=' + outTok + '&util=' + util + '&ops=' + ops;
+    const url = CANONICAL_URL + '?in=' + inTok + '&out=' + outTok + (cache !== '0' ? '&cache=' + cache : '') + '&util=' + util + '&ops=' + ops;
     navigator.clipboard.writeText(url);
     const orig = btn.textContent;
     btn.textContent = '✅ Link Copied!';
@@ -1269,13 +1340,17 @@ def build_model_page(m, all_models, config, updated_str):
   function copyMarkdown(btn) {{
     const inRaw = document.getElementById('inSlider').value;
     const outRaw = document.getElementById('outSlider').value;
+    const cacheEl = document.getElementById('cacheSlider');
+    const cache = (cacheEl && CACHE_READ_RATE !== null) ? cacheEl.value : '0';
     const util = document.getElementById('utilSlider').value;
     const ops = document.getElementById('opsSlider').value;
     const inTok = parseFloat(inRaw).toLocaleString();
     const outTok = parseFloat(outRaw).toLocaleString();
     const monthly = document.getElementById('monthlyCost').textContent;
     const gpuMo = document.getElementById('gpuMonthlyCost').textContent;
-    const md = `**${{MODEL_NAME}} Cost Estimate** (${{inTok}} in / ${{outTok}} out per day @ ${{util}}% util, $${{ops}}/mo ops): **${{monthly}}/mo** API vs **${{gpuMo}}** on Cloud GPU — [Calculate on TokenBench](${{CANONICAL_URL}}?in=${{inRaw}}&out=${{outRaw}}&util=${{util}}&ops=${{ops}})`;
+    const cacheTxt = cache !== '0' ? `, ${{cache}}% cached` : '';
+    const cacheParam = cache !== '0' ? `&cache=${{cache}}` : '';
+    const md = `**${{MODEL_NAME}} Cost Estimate** (${{inTok}} in / ${{outTok}} out per day${{cacheTxt}} @ ${{util}}% util, $${{ops}}/mo ops): **${{monthly}}** API vs **${{gpuMo}}** on Cloud GPU — [Calculate on TokenBench](${{CANONICAL_URL}}?in=${{inRaw}}&out=${{outRaw}}${{cacheParam}}&util=${{util}}&ops=${{ops}})`;
     navigator.clipboard.writeText(md);
     const orig = btn.textContent;
     btn.textContent = '✅ Markdown Copied!';
@@ -2269,23 +2344,62 @@ def build_index_page(models, comparisons, config, updated_str, total_pages):
     }
 
     display_models = [m for m in models if not m["is_secondary"]][:260]
+    gpu_budget_monthly = round(config["gpu_tiers"][0]["hourly_usd"] * 24 * 30, 2)
+
+    router_models_json = json.dumps([
+        {
+            "name": m["name"],
+            "in1m": m["input_1m"],
+            "cache1m": m["cache_read_1m"],
+            "out1m": m["output_1m"],
+            "batch": bool(m.get("supports_batch")),
+        }
+        for m in display_models
+    ])
+
+    default_budget_idx = next(
+        (
+            i for i, m in enumerate(display_models)
+            if 0 < m["input_1m"] <= 0.35 and any(k in m["id"].lower() for k in ("flash", "mini", "deepseek-chat", "llama-3.1-8b", "qwen"))
+        ),
+        next((i for i, m in enumerate(display_models) if m["input_1m"] > 0), 0),
+    )
+    default_frontier_idx = next(
+        (
+            i for i, m in enumerate(display_models)
+            if m["input_1m"] >= 1.0 and any(k in m["id"].lower() for k in ("claude-sonnet", "gpt-5", "gemini-2.5-pro", "claude-opus", "gpt-4o"))
+        ),
+        0,
+    )
+
+    router_budget_opts = f'<option value="__GPU_4090__">🖥️ Self-Hosted {html.escape(config["gpu_tiers"][0]["name"])} (${config["gpu_tiers"][0]["hourly_usd"]}/hr · ${gpu_budget_monthly:,.2f}/mo)</option>\n'
+    router_frontier_opts = ""
+    for idx, m in enumerate(display_models):
+        label = f"{html.escape(m['name'])} ({format_price(m['input_1m'])} / {format_price(m['output_1m'])})"
+        b_sel = " selected" if idx == default_budget_idx else ""
+        f_sel = " selected" if idx == default_frontier_idx else ""
+        router_budget_opts += f'            <option value="{idx}"{b_sel}>{label}</option>\n'
+        router_frontier_opts += f'            <option value="{idx}"{f_sel}>{label}</option>\n'
 
     table_rows = ""
     for m in display_models:
         search_terms = f"{m['name'].lower()} {m['provider'].lower()} {m['id'].lower()} {'open-weight' if m['is_open_weight'] else 'proprietary api'}"
         gpu_monthly = round(config["gpu_tiers"][m["gpu_tier_idx"]]["hourly_usd"] * 24 * 30, 2)
         default_monthly = ((2.0 * m["input_1m"]) + (0.5 * m["output_1m"])) * 30.0
+        cache_val = m.get("cache_read_1m")
+        cache_attr = f"{cache_val}" if cache_val is not None else ""
+        cache_sub = f'<br/><small class="cache-rate" style="color:var(--accent-green)">Cache: {format_price(cache_val)}</small>' if cache_val is not None else ""
         if m["is_open_weight"]:
             vram_col = f'<a href="vram/{m["slug"]}-vram-requirements.html"><strong>{m["vram_int4"]} GB</strong></a> <small style="color:var(--accent-green)">(Open)</small>'
         else:
             vram_col = f'<a href="vram/{m["slug"]}-vram-requirements.html" style="color:var(--muted)" title="Proprietary API — click for open-weight equivalent VRAM">API (~{m["vram_int4"]} GB eq.)</a>'
 
         table_rows += f"""
-        <tr class="model-row" data-name="{html.escape(search_terms)}" data-open="{'1' if m['is_open_weight'] else '0'}" data-in="{m['input_1m']}" data-out="{m['output_1m']}" data-ctx="{m['context_length']}" data-vram="{m['vram_int4']}" data-gpu="{gpu_monthly}" data-monthly="{default_monthly:.2f}">
+        <tr class="model-row" data-name="{html.escape(search_terms)}" data-model-name="{html.escape(m['name'])}" data-provider="{html.escape(m['provider'])}" data-open="{'1' if m['is_open_weight'] else '0'}" data-in="{m['input_1m']}" data-cache="{cache_attr}" data-out="{m['output_1m']}" data-batch="{'1' if m.get('supports_batch') else '0'}" data-ctx="{m['context_length']}" data-vram="{m['vram_int4']}" data-gpu="{gpu_monthly}" data-monthly="{default_monthly:.2f}">
           <td><a href="models/{m['slug']}.html"><strong>{html.escape(m['name'])}</strong></a><br/><small style="color:var(--muted)">{html.escape(m['id'])}</small></td>
           <td>{html.escape(m['provider'])}</td>
-          <td>{format_price(m['input_1m'])}</td>
-          <td>{format_price(m['output_1m'])}</td>
+          <td class="in-cell">{format_price(m['input_1m'])}{cache_sub}</td>
+          <td class="out-cell">{format_price(m['output_1m'])}</td>
           <td class="sim-cell"><strong>${default_monthly:,.2f}/mo</strong></td>
           <td>{m['context_length']:,}</td>
           <td>{vram_col}</td>
@@ -2312,37 +2426,108 @@ def build_index_page(models, comparisons, config, updated_str, total_pages):
   <section class="hero">
     <span class="badge">Auto-Updated Daily · {total_pages:,}+ Live AI Pricing &amp; VRAM Calculators</span>
     <h1>AI API Token Cost, VRAM &amp; Cloud GPU Break-Even Engine</h1>
-    <p>Instantly compare per-million token costs across OpenAI, Anthropic, Google, DeepSeek, Qwen, Mistral, and Meta Llama models—and simulate your exact monthly bill across all {len(display_models)} models at once.</p>
+    <p>Instantly compare per-million token costs across OpenAI, Anthropic, Google, DeepSeek, Qwen, Mistral, and Meta Llama models—and simulate real-world caching, multi-step agent loops, hybrid routing, and GPU break-even across all {len(display_models)} live models.</p>
   </section>
 
   <div class="card" style="margin-bottom:24px;border-color:rgba(56,189,248,0.4);">
     <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
       <div>
-        <span class="badge badge-green" style="margin-bottom:4px;">Live Batch Workload Simulator</span>
+        <span class="badge badge-green" style="margin-bottom:4px;">Live Batch &amp; Agent Workload Simulator</span>
         <h2 style="margin-bottom:2px;">Simulate Your Monthly Bill Across All {len(display_models)} Models</h2>
       </div>
       <div class="filter-bar" style="margin-bottom:0;" id="workloadPresets">
-        <button type="button" class="filter-pill" onclick="setWorkloadPreset(200000, 50000, this)">Indie App (250K/day)</button>
-        <button type="button" class="filter-pill active" onclick="setWorkloadPreset(2000000, 500000, this)">Startup (2.5M/day)</button>
-        <button type="button" class="filter-pill" onclick="setWorkloadPreset(10000000, 2500000, this)">Scale-Up (12.5M/day)</button>
-        <button type="button" class="filter-pill" onclick="setWorkloadPreset(50000000, 10000000, this)">Agent Fleet (60M/day)</button>
-        <button type="button" class="filter-pill" onclick="setWorkloadPreset(5000000, 5000000, this)">Output-Heavy 50/50 (10M/day)</button>
+        <button type="button" class="filter-pill" onclick="setWorkloadPreset(200000, 50000, 0, 1, false, this)">Indie App (250K/day)</button>
+        <button type="button" class="filter-pill active" onclick="setWorkloadPreset(2000000, 500000, 0, 1, false, this)">Startup (2.5M/day)</button>
+        <button type="button" class="filter-pill" onclick="setWorkloadPreset(9000000, 1000000, 70, 1, false, this)">RAG Q&amp;A (10M · 70% Cache)</button>
+        <button type="button" class="filter-pill" onclick="setWorkloadPreset(3000000, 1000000, 60, 4, false, this)">Coding Agent (4× · 60% Cache)</button>
+        <button type="button" class="filter-pill" onclick="setWorkloadPreset(20000000, 5000000, 40, 1, true, this)">Batch Pipeline (-50% Async)</button>
       </div>
     </div>
-    <div class="grid-2" style="margin:12px 0 6px;">
+    <div class="grid-2" style="margin:12px 0 4px;">
       <div class="slider-group" style="margin-bottom:4px;">
-        <label><span>Daily Input Tokens</span> <span id="simInLabel" style="color:var(--accent)">2,000,000 / day</span></label>
+        <label><span>Daily Input Tokens (Base)</span> <span id="simInLabel" style="color:var(--accent)">2,000,000 / day</span></label>
         <input type="range" id="simInSlider" min="100000" max="100000000" step="100000" value="2000000" oninput="updateWorkloadSim()" />
       </div>
       <div class="slider-group" style="margin-bottom:4px;">
-        <label><span>Daily Output Tokens</span> <span id="simOutLabel" style="color:var(--accent)">500,000 / day</span></label>
+        <label><span>Daily Output Tokens (Base)</span> <span id="simOutLabel" style="color:var(--accent)">500,000 / day</span></label>
         <input type="range" id="simOutSlider" min="50000" max="40000000" step="50000" value="500000" oninput="updateWorkloadSim()" />
       </div>
+      <div class="slider-group" style="margin-bottom:4px;">
+        <label><span>Prompt Cache Hit Rate <small style="color:var(--muted);font-weight:400;">(live cache rates)</small></span> <span id="simCacheLabel" style="color:var(--accent-green)">0% (no caching)</span></label>
+        <input type="range" id="simCacheSlider" min="0" max="90" step="5" value="0" oninput="updateWorkloadSim()" />
+      </div>
+      <div class="slider-group" style="margin-bottom:4px;">
+        <label><span>Agent Loop / Retry Multiplier</span> <span id="simMultLabel" style="color:var(--accent)">1× (single-turn)</span></label>
+        <input type="range" id="simMultSlider" min="1" max="10" step="1" value="1" oninput="updateWorkloadSim()" />
+      </div>
     </div>
-    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-top:8px;">
-      <small style="color:var(--muted);">💡 <span id="simMixLabel" style="color:var(--text);font-weight:600;">Current Mix: 80% input / 20% output</span> · Click any column header below (e.g. <strong>Est. Monthly</strong> or <strong>Input / 1M</strong>) to sort all models from cheapest to most expensive.</small>
-      <button type="button" class="btn-ghost" onclick="copyIndexLink(this)">🔗 Copy Shareable Benchmark Link</button>
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-top:10px;padding-top:10px;border-top:1px dashed var(--border);">
+      <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
+        <label style="display:inline-flex;align-items:center;gap:7px;font-size:0.86rem;font-weight:600;cursor:pointer;color:var(--text);">
+          <input type="checkbox" id="simBatchToggle" onchange="updateWorkloadSim()" style="width:auto;accent-color:var(--accent-green);cursor:pointer;" />
+          Async Batch API (-50% on supported APIs)
+        </label>
+        <div class="filter-bar" style="margin-bottom:0;" id="currencyToggle">
+          <button type="button" class="filter-pill active" data-cur="USD" onclick="setCurrency('USD', this)">USD ($)</button>
+          <button type="button" class="filter-pill" data-cur="EUR" onclick="setCurrency('EUR', this)">EUR (€)</button>
+          <button type="button" class="filter-pill" data-cur="INR" onclick="setCurrency('INR', this)">INR (₹)</button>
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button type="button" class="btn-ghost" onclick="exportTableCsv(this)">⬇️ Export CSV</button>
+        <button type="button" class="btn-ghost" onclick="copyIndexLink(this)">🔗 Copy Shareable Link</button>
+      </div>
     </div>
+    <div style="margin-top:8px;">
+      <small style="color:var(--muted);">💡 <span id="simMixLabel" style="color:var(--text);font-weight:600;">Effective Volume: 2,000,000 in / 500,000 out per day (80% / 20%)</span> · Click any column header below (e.g. <strong>Est. Monthly</strong> or <strong>Input / 1M</strong>) to sort all models from cheapest to most expensive.</small>
+    </div>
+  </div>
+
+  <div class="card" id="hybridRouter" style="margin-bottom:24px;border-color:rgba(16,185,129,0.4);">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:8px;">
+      <div>
+        <span class="badge badge-green" style="margin-bottom:4px;">Hybrid Model Router Simulator</span>
+        <h2 style="margin-bottom:2px;">Route Traffic Between Any 2 Models (or Self-Hosted GPU)</h2>
+      </div>
+      <span id="routerSplitBadge" class="badge" style="margin-bottom:0;">80% Budget / 20% Frontier</span>
+    </div>
+    <p style="color:var(--muted);font-size:0.9rem;margin-bottom:14px;">Using your simulator workload above, estimate savings from routing routine prompts to a fast model or dedicated RTX 4090 GPU while keeping complex reasoning on a frontier model.</p>
+    <div class="grid-2" style="margin:0 0 12px;">
+      <div>
+        <label style="display:block;font-size:0.85rem;font-weight:600;color:var(--muted);margin-bottom:6px;">Budget / Fast Tier (or Self-Hosted GPU)</label>
+        <select id="routerBudget" onchange="updateHybridRouter()">
+          {router_budget_opts}
+        </select>
+      </div>
+      <div>
+        <label style="display:block;font-size:0.85rem;font-weight:600;color:var(--muted);margin-bottom:6px;">Frontier / Complex Tier</label>
+        <select id="routerFrontier" onchange="updateHybridRouter()">
+          {router_frontier_opts}
+        </select>
+      </div>
+    </div>
+    <div class="slider-group" style="margin-bottom:14px;">
+      <label><span>Traffic Handled by Budget Tier</span> <span id="routerShareLabel" style="color:var(--accent-green)">80% Budget / 20% Frontier</span></label>
+      <input type="range" id="routerShareSlider" min="0" max="100" step="5" value="80" oninput="updateHybridRouter()" />
+    </div>
+    <div class="grid-3" style="margin:0 0 12px;">
+      <div style="padding:14px;border-radius:10px;background:#0b0f19;border:1px solid var(--border);">
+        <div style="font-size:0.8rem;color:var(--muted);margin-bottom:4px;">100% Frontier Monthly Bill</div>
+        <strong id="routerFrontierCost" style="font-size:1.35rem;color:#fff;">$0.00/mo</strong>
+        <div id="routerFrontierNote" style="font-size:0.78rem;color:var(--muted);margin-top:3px;">—</div>
+      </div>
+      <div style="padding:14px;border-radius:10px;background:#0b0f19;border:1px solid var(--border);">
+        <div style="font-size:0.8rem;color:var(--muted);margin-bottom:4px;">Hybrid Routed Monthly Bill</div>
+        <strong id="routerHybridCost" style="font-size:1.35rem;color:var(--accent);">$0.00/mo</strong>
+        <div id="routerHybridNote" style="font-size:0.78rem;color:var(--muted);margin-top:3px;">—</div>
+      </div>
+      <div style="padding:14px;border-radius:10px;background:rgba(16,185,129,0.1);border:1px solid var(--accent-green);">
+        <div style="font-size:0.8rem;color:var(--accent-green);margin-bottom:4px;">Estimated Hybrid Savings</div>
+        <strong id="routerSavings" style="font-size:1.35rem;color:var(--accent-green);">$0.00/mo</strong>
+        <div id="routerAnnualNote" style="font-size:0.78rem;color:var(--text);margin-top:3px;">—</div>
+      </div>
+    </div>
+    <div id="routerVerdict" style="font-size:0.88rem;color:var(--muted);"></div>
   </div>
 
   <div class="affiliate-box">
@@ -2362,7 +2547,7 @@ def build_index_page(models, comparisons, config, updated_str, total_pages):
       <h2>Live AI Model Pricing &amp; VRAM Directory (Per 1M Tokens)</h2>
       <input type="text" id="searchInput" placeholder="Filter models (e.g. gpt-5, claude, deepseek, llama, qwen, mistral)..." style="max-width:380px;" oninput="filterTable()" />
     </div>
-    <div class="filter-bar">
+    <div class="filter-bar" id="providerFilters">
       <button type="button" class="filter-pill active" onclick="setQuickFilter('', this)">All ({len(display_models)})</button>
       <button type="button" class="filter-pill" onclick="setQuickFilter('OPEN_ONLY', this)">🟢 Open-Weight Only</button>
       <button type="button" class="filter-pill" onclick="setQuickFilter('openai', this)">OpenAI</button>
@@ -2405,13 +2590,47 @@ def build_index_page(models, comparisons, config, updated_str, total_pages):
 </main>
 <script>
   const CANONICAL_URL = {json.dumps(canonical)};
+  const MODELS_DATA = {router_models_json};
+  const GPU_4090_MONTHLY = {gpu_budget_monthly};
+  const RUNPOD_URL = {json.dumps(aff_main['url'])};
+  const CURRENCIES = {{
+    USD: {{ sym: '$', rate: 1.0 }},
+    EUR: {{ sym: '€', rate: 0.92 }},
+    INR: {{ sym: '₹', rate: 90.0 }}
+  }};
+  let currentCur = 'USD';
   let currentMode = '';
   let sortCol = '';
   let sortAsc = true;
 
-  function setWorkloadPreset(inVal, outVal, btn) {{
+  function fmtRate(usdRate) {{
+    const cfg = CURRENCIES[currentCur] || CURRENCIES.USD;
+    const val = usdRate * cfg.rate;
+    if (val === 0) return cfg.sym + '0.00';
+    if (val < 1) return cfg.sym + val.toFixed(4).replace(/\\.?0+$/, '');
+    return cfg.sym + val.toFixed(2);
+  }}
+
+  function fmtMoney(usdVal) {{
+    const cfg = CURRENCIES[currentCur] || CURRENCIES.USD;
+    const val = usdVal * cfg.rate;
+    return cfg.sym + val.toLocaleString(undefined, {{minimumFractionDigits: 2, maximumFractionDigits: 2}});
+  }}
+
+  function setCurrency(cur, btn) {{
+    if (!CURRENCIES[cur]) return;
+    currentCur = cur;
+    document.querySelectorAll('#currencyToggle .filter-pill').forEach(b => b.classList.remove('active'));
+    if (btn) btn.classList.add('active');
+    updateWorkloadSim();
+  }}
+
+  function setWorkloadPreset(inVal, outVal, cachePct, mult, batchOn, btn) {{
     document.getElementById('simInSlider').value = inVal;
     document.getElementById('simOutSlider').value = outVal;
+    document.getElementById('simCacheSlider').value = cachePct;
+    document.getElementById('simMultSlider').value = mult;
+    document.getElementById('simBatchToggle').checked = !!batchOn;
     if (btn) {{
       document.querySelectorAll('#workloadPresets .filter-pill').forEach(b => b.classList.remove('active'));
       btn.classList.add('active');
@@ -2419,34 +2638,177 @@ def build_index_page(models, comparisons, config, updated_str, total_pages):
     updateWorkloadSim();
   }}
 
+  function calcModelMonthlyUsd(inRate, cacheRateStr, outRate, hasBatch, effIn, effOut, cachePct, batchOn) {{
+    let eIn = inRate;
+    if (cacheRateStr !== '' && cacheRateStr !== null && cacheRateStr !== undefined && cachePct > 0) {{
+      const cRate = parseFloat(cacheRateStr);
+      if (!isNaN(cRate)) {{
+        eIn = ((1 - cachePct / 100) * inRate) + ((cachePct / 100) * cRate);
+      }}
+    }}
+    let monthly = (((effIn / 1e6) * eIn) + ((effOut / 1e6) * outRate)) * 30;
+    if (batchOn && hasBatch) monthly *= 0.5;
+    return monthly;
+  }}
+
   function updateWorkloadSim() {{
-    const inTok = parseFloat(document.getElementById('simInSlider').value);
-    const outTok = parseFloat(document.getElementById('simOutSlider').value);
-    document.getElementById('simInLabel').textContent = inTok.toLocaleString() + ' / day';
-    document.getElementById('simOutLabel').textContent = outTok.toLocaleString() + ' / day';
-    const totalTok = Math.max(1, inTok + outTok);
-    const inPct = Math.round((inTok / totalTok) * 100);
+    const baseIn = parseFloat(document.getElementById('simInSlider').value);
+    const baseOut = parseFloat(document.getElementById('simOutSlider').value);
+    const cachePct = parseFloat(document.getElementById('simCacheSlider').value);
+    const mult = parseFloat(document.getElementById('simMultSlider').value);
+    const batchOn = document.getElementById('simBatchToggle').checked;
+
+    const effIn = baseIn * mult;
+    const effOut = baseOut * mult;
+
+    document.getElementById('simInLabel').textContent = baseIn.toLocaleString() + ' / day';
+    document.getElementById('simOutLabel').textContent = baseOut.toLocaleString() + ' / day';
+    document.getElementById('simCacheLabel').textContent = cachePct > 0 ? cachePct + '% hit (where supported)' : '0% (no caching)';
+    document.getElementById('simMultLabel').textContent = mult === 1 ? '1× (single-turn)' : mult + '× agent loop (' + (effIn + effOut).toLocaleString() + ' tok/day)';
+
+    const totalTok = Math.max(1, effIn + effOut);
+    const inPct = Math.round((effIn / totalTok) * 100);
     const outPct = 100 - inPct;
     const mixEl = document.getElementById('simMixLabel');
-    if (mixEl) mixEl.textContent = `Current Mix: ${{inPct}}% input / ${{outPct}}% output`;
+    if (mixEl) {{
+      mixEl.textContent = `Effective Volume: ${{effIn.toLocaleString()}} in / ${{effOut.toLocaleString()}} out per day (${{inPct}}% / ${{outPct}}%)${{cachePct > 0 ? ' · ' + cachePct + '% cached' : ''}}${{batchOn ? ' · -50% Batch' : ''}}`;
+    }}
+
     const rows = document.querySelectorAll('.model-row');
     rows.forEach(r => {{
       const inRate = parseFloat(r.getAttribute('data-in') || '0');
+      const cacheStr = r.getAttribute('data-cache');
       const outRate = parseFloat(r.getAttribute('data-out') || '0');
+      const hasBatch = r.getAttribute('data-batch') === '1';
       const gpuRate = parseFloat(r.getAttribute('data-gpu') || '999999');
-      const monthly = (((inTok / 1e6) * inRate) + ((outTok / 1e6) * outRate)) * 30;
+
+      const inCell = r.querySelector('.in-cell');
+      if (inCell) {{
+        const cHtml = (cacheStr !== null && cacheStr !== '')
+          ? '<br/><small class="cache-rate" style="color:var(--accent-green)">Cache: ' + fmtRate(parseFloat(cacheStr)) + '</small>'
+          : '';
+        inCell.innerHTML = fmtRate(inRate) + cHtml;
+      }}
+      const outCell = r.querySelector('.out-cell');
+      if (outCell) outCell.textContent = fmtRate(outRate);
+
+      const monthly = calcModelMonthlyUsd(inRate, cacheStr, outRate, hasBatch, effIn, effOut, cachePct, batchOn);
       r.setAttribute('data-monthly', monthly.toFixed(4));
       const cell = r.querySelector('.sim-cell');
       if (cell) {{
-        const fmt = '$' + monthly.toLocaleString(undefined, {{minimumFractionDigits: 2, maximumFractionDigits: 2}}) + '/mo';
+        const fmt = fmtMoney(monthly) + '/mo';
+        const batchBadge = (batchOn && hasBatch) ? '<br/><small style="color:var(--accent)">Batch -50%</small>' : '';
         if (monthly > gpuRate) {{
-          cell.innerHTML = '<strong>' + fmt + '</strong><br/><small style="color:var(--accent-green)">💡 GPU Cheaper</small>';
+          cell.innerHTML = '<strong>' + fmt + '</strong>' + batchBadge + '<br/><small style="color:var(--accent-green)">💡 GPU Cheaper</small>';
         }} else {{
-          cell.innerHTML = '<strong>' + fmt + '</strong>';
+          cell.innerHTML = '<strong>' + fmt + '</strong>' + batchBadge;
         }}
       }}
     }});
     if (sortCol === 'monthly') sortTable('monthly', true);
+    updateHybridRouter();
+  }}
+
+  function updateHybridRouter() {{
+    const budgetSel = document.getElementById('routerBudget');
+    const frontierSel = document.getElementById('routerFrontier');
+    const shareEl = document.getElementById('routerShareSlider');
+    if (!budgetSel || !frontierSel || !shareEl || !MODELS_DATA.length) return;
+
+    const baseIn = parseFloat(document.getElementById('simInSlider').value);
+    const baseOut = parseFloat(document.getElementById('simOutSlider').value);
+    const cachePct = parseFloat(document.getElementById('simCacheSlider').value);
+    const mult = parseFloat(document.getElementById('simMultSlider').value);
+    const batchOn = document.getElementById('simBatchToggle').checked;
+    const effIn = baseIn * mult;
+    const effOut = baseOut * mult;
+
+    const sharePct = parseFloat(shareEl.value);
+    const budgetFrac = sharePct / 100;
+    const frontierFrac = 1 - budgetFrac;
+    document.getElementById('routerShareLabel').textContent = `${{sharePct}}% Budget / ${{100 - sharePct}}% Frontier`;
+    document.getElementById('routerSplitBadge').textContent = `${{sharePct}}% Budget / ${{100 - sharePct}}% Frontier`;
+
+    const fModel = MODELS_DATA[parseInt(frontierSel.value, 10)] || MODELS_DATA[0];
+    const frontierFullUsd = calcModelMonthlyUsd(fModel.in1m, fModel.cache1m, fModel.out1m, fModel.batch, effIn, effOut, cachePct, batchOn);
+    const frontierPartUsd = frontierFullUsd * frontierFrac;
+
+    let budgetPartUsd = 0;
+    let budgetName = '';
+    const isGpuBudget = budgetSel.value === '__GPU_4090__';
+    if (isGpuBudget) {{
+      budgetName = 'Self-Hosted RTX 4090 GPU';
+      budgetPartUsd = sharePct > 0 ? GPU_4090_MONTHLY : 0;
+    }} else {{
+      const bModel = MODELS_DATA[parseInt(budgetSel.value, 10)] || MODELS_DATA[0];
+      budgetName = bModel.name;
+      budgetPartUsd = calcModelMonthlyUsd(bModel.in1m, bModel.cache1m, bModel.out1m, bModel.batch, effIn, effOut, cachePct, batchOn) * budgetFrac;
+    }}
+
+    const hybridTotalUsd = budgetPartUsd + frontierPartUsd;
+    const savingsUsd = frontierFullUsd - hybridTotalUsd;
+    const savingsPct = frontierFullUsd > 0 ? Math.round((savingsUsd / frontierFullUsd) * 100) : 0;
+
+    document.getElementById('routerFrontierCost').textContent = fmtMoney(frontierFullUsd) + '/mo';
+    document.getElementById('routerFrontierNote').textContent = fModel.name;
+    document.getElementById('routerHybridCost').textContent = fmtMoney(hybridTotalUsd) + '/mo';
+    document.getElementById('routerHybridNote').textContent = isGpuBudget && sharePct > 0
+      ? `${{fmtMoney(budgetPartUsd)}} GPU + ${{fmtMoney(frontierPartUsd)}} API`
+      : `${{sharePct}}% ${{budgetName}} + ${{100 - sharePct}}% ${{fModel.name}}`;
+
+    const savEl = document.getElementById('routerSavings');
+    const annEl = document.getElementById('routerAnnualNote');
+    const verdictEl = document.getElementById('routerVerdict');
+    if (savingsUsd >= 0) {{
+      savEl.style.color = 'var(--accent-green)';
+      savEl.textContent = fmtMoney(savingsUsd) + '/mo';
+      annEl.textContent = `${{savingsPct}}% saved · ${{fmtMoney(savingsUsd * 12)}}/yr`;
+      if (isGpuBudget && sharePct > 0) {{
+        verdictEl.innerHTML = `💡 Routing ${{sharePct}}% of traffic to a dedicated RTX 4090 saves <strong>${{fmtMoney(savingsUsd)}}/mo</strong> vs. 100% ${{fModel.name}}. <a href="${{RUNPOD_URL}}" target="_blank" rel="nofollow sponsored">Deploy GPU pod on RunPod →</a>`;
+      }} else {{
+        verdictEl.innerHTML = `💡 Smart routing cuts your ${{fModel.name}} bill by <strong>${{savingsPct}}%</strong> (${{fmtMoney(savingsUsd * 12)}}/yr saved).`;
+      }}
+    }} else {{
+      savEl.style.color = 'var(--warn)';
+      savEl.textContent = '+' + fmtMoney(Math.abs(savingsUsd)) + '/mo';
+      annEl.textContent = 'More expensive than 100% Frontier';
+      verdictEl.innerHTML = isGpuBudget
+        ? `ℹ️ At this token volume, 100% ${{fModel.name}} API is cheaper than a dedicated 24/7 GPU (${{fmtMoney(GPU_4090_MONTHLY)}}/mo). Increase traffic or choose a pay-per-token budget model.`
+        : `ℹ️ Select a lower-cost model in the Budget dropdown to unlock routing savings.`;
+    }}
+  }}
+
+  function exportTableCsv(btn) {{
+    const cfg = CURRENCIES[currentCur] || CURRENCIES.USD;
+    const headers = ['Model', 'Provider', `Input/1M (${{currentCur}})`, `Cache/1M (${{currentCur}})`, `Output/1M (${{currentCur}})`, `Est Monthly (${{currentCur}})`, 'Context', 'Q4 VRAM (GB)'];
+    const lines = [headers.join(',')];
+    document.querySelectorAll('.model-row').forEach(r => {{
+      if (r.style.display === 'none') return;
+      const mName = '"' + (r.getAttribute('data-model-name') || '').replace(/"/g, '""') + '"';
+      const prov = '"' + (r.getAttribute('data-provider') || '').replace(/"/g, '""') + '"';
+      const inV = (parseFloat(r.getAttribute('data-in') || '0') * cfg.rate).toFixed(4);
+      const cStr = r.getAttribute('data-cache');
+      const cacheV = (cStr !== null && cStr !== '') ? (parseFloat(cStr) * cfg.rate).toFixed(4) : '';
+      const outV = (parseFloat(r.getAttribute('data-out') || '0') * cfg.rate).toFixed(4);
+      const moV = (parseFloat(r.getAttribute('data-monthly') || '0') * cfg.rate).toFixed(2);
+      const ctxV = r.getAttribute('data-ctx') || '';
+      const vramV = r.getAttribute('data-vram') || '';
+      lines.push([mName, prov, inV, cacheV, outV, moV, ctxV, vramV].join(','));
+    }});
+    const blob = new Blob([lines.join('\\n')], {{ type: 'text/csv;charset=utf-8;' }});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'tokenbench-estimates.csv';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    if (btn) {{
+      const orig = btn.textContent;
+      btn.textContent = '✅ CSV Exported!';
+      setTimeout(() => btn.textContent = orig, 2000);
+    }}
   }}
 
   function sortTable(col, keepDir) {{
@@ -2472,7 +2834,7 @@ def build_index_page(models, comparisons, config, updated_str, total_pages):
   }}
 
   function setQuickFilter(q, btn) {{
-    document.querySelectorAll('.card .filter-bar .filter-pill').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('#providerFilters .filter-pill').forEach(b => b.classList.remove('active'));
     btn.classList.add('active');
     const input = document.getElementById('searchInput');
     if (q === 'OPEN_ONLY') {{
@@ -2500,8 +2862,16 @@ def build_index_page(models, comparisons, config, updated_str, total_pages):
   function copyIndexLink(btn) {{
     const inTok = document.getElementById('simInSlider').value;
     const outTok = document.getElementById('simOutSlider').value;
+    const cache = document.getElementById('simCacheSlider').value;
+    const mult = document.getElementById('simMultSlider').value;
+    const batch = document.getElementById('simBatchToggle').checked ? '1' : '0';
     const q = encodeURIComponent(document.getElementById('searchInput').value.trim());
-    const url = `${{CANONICAL_URL}}?in=${{inTok}}&out=${{outTok}}${{q ? '&q=' + q : ''}}`;
+    let url = `${{CANONICAL_URL}}?in=${{inTok}}&out=${{outTok}}`;
+    if (cache !== '0') url += `&cache=${{cache}}`;
+    if (mult !== '1') url += `&mult=${{mult}}`;
+    if (batch === '1') url += `&batch=1`;
+    if (currentCur !== 'USD') url += `&cur=${{currentCur}}`;
+    if (q) url += `&q=${{q}}`;
     navigator.clipboard.writeText(url);
     const orig = btn.textContent;
     btn.textContent = '✅ Link Copied!';
@@ -2512,6 +2882,16 @@ def build_index_page(models, comparisons, config, updated_str, total_pages):
     const p = new URLSearchParams(window.location.search);
     if (p.get('in')) document.getElementById('simInSlider').value = p.get('in');
     if (p.get('out')) document.getElementById('simOutSlider').value = p.get('out');
+    if (p.get('cache')) document.getElementById('simCacheSlider').value = p.get('cache');
+    if (p.get('mult')) document.getElementById('simMultSlider').value = p.get('mult');
+    if (p.get('batch') === '1') document.getElementById('simBatchToggle').checked = true;
+    const curParam = (p.get('cur') || '').toUpperCase();
+    if (CURRENCIES[curParam]) {{
+      currentCur = curParam;
+      document.querySelectorAll('#currencyToggle .filter-pill').forEach(b => {{
+        b.classList.toggle('active', b.getAttribute('data-cur') === curParam);
+      }});
+    }}
     if (p.get('q')) document.getElementById('searchInput').value = p.get('q');
     updateWorkloadSim();
     filterTable();
