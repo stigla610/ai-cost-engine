@@ -14,6 +14,7 @@
 - [x] Article 2 published on Dev.to (`https://dev.to/stigla610/how-much-vram-do-open-weight-llms-actually-need-at-8k-vs-32k-context-241k`) & Hashnode (`https://tokenbench-ai.hashnode.dev/how-much-vram-do-open-weight-llms-actually-need-at-8k-vs-32k-context`)
 - [x] Normalized homepage canonical & `sitemap.xml` root URL to `https://stigla610.github.io/ai-cost-engine/` (`b23ee61`)
 - [x] Google Search Console: reset & resubmitted `sitemap.xml` and requested indexing for all 4 core hubs (`/`, `vram-electricity-calculator.html`, `benchmarks.html`, `gpu-cloud-pricing.html`)
+- [x] TokenBench v2.2 product upgrades (`0ad4e62`): added live OpenRouter prompt cache hit rate (`input_cache_read`) & cached price specs, agent loop multiplier (`1×–10×`), async batch (`-50%`), customizable Hybrid Model Router (any 2 models or self-hosted RTX 4090 GPU), `USD / EUR / INR` currency switcher, CSV export, `vs. $20/$100/$200` flat-plan break-even, and PyPI CLI card (`pip install tokenbench`)
 
 ---
 
