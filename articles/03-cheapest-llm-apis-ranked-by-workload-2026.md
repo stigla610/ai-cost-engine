@@ -31,3 +31,5 @@ Below is the live ranking updated 2026-11-23 19:58 UTC via [TokenBench](https://
 | #18 | [Google: Gemma 3 12B](https://stigla610.github.io/ai-cost-engine/models/google-gemma-3-12b-it.html) | Google | $0.05 | $0.15 | **$21.00/mo** |
 
 Compare side-by-side costs or simulate custom token ratios on the live dashboard: [https://stigla610.github.io/ai-cost-engine/](https://stigla610.github.io/ai-cost-engine/)
+
+Running open-weight models locally instead? Check which models fit your GPU with `pip install tokenbench` ([PyPI](https://pypi.org/project/tokenbench/)) or the [TokenBench VRAM & Electricity Calculator](https://stigla610.github.io/ai-cost-engine/vram-electricity-calculator.html).
