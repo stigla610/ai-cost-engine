@@ -1560,6 +1560,17 @@ def build_vram_hub_page(models, config, updated_str):
     other_models = [m for m in models if not m["is_open_weight"] and not m["is_secondary"]]
     featured_vram_models = (open_models + other_models)[:96]
 
+    open_models_json = json.dumps([
+        {
+            "name": m["name"],
+            "slug": m["slug"],
+            "paramsB": m["params_b"],
+            "ctx": m["context_length"],
+            "ollama": get_deploy_commands(m, base_url)["ollama_cmd"],
+        }
+        for m in open_models[:120]
+    ])
+
     vram_links = "".join(
         f'<a href="vram/{m["slug"]}-vram-requirements.html" class="card" style="display:block;padding:14px 18px;text-decoration:none;">'
         f'<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;"><strong style="color:#fff;">{html.escape(m["name"])}</strong>'
@@ -1573,10 +1584,65 @@ def build_vram_hub_page(models, config, updated_str):
     page += f"""
 <main class="container">
   <section class="hero">
-    <span class="badge">VRAM &amp; Power Bill Calculator</span>
+    <span class="badge">VRAM, Tokens/Sec &amp; Power Bill Calculator</span>
     <h1>LLM VRAM &amp; Home GPU Electricity vs. Cloud Calculator</h1>
-    <p>Calculate how much GPU memory your LLM requires across FP16, 8-bit, and 4-bit quantization (including KV cache context overhead) and compare your local PC's power bill against on-demand Cloud GPUs.</p>
+    <p>Pick your exact GPU or Apple Silicon Mac to see which open-weight LLMs fit (with KV cache math &amp; estimated tok/s), or calculate your home electricity bill vs. Cloud GPUs.</p>
   </section>
+
+  <div class="card" id="myHardwarePicker" style="margin-bottom:24px;border-color:rgba(56,189,248,0.45);">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px;">
+      <div>
+        <span class="badge badge-green" style="margin-bottom:4px;">Hardware-First Local LLM Ranker</span>
+        <h2 style="margin-bottom:2px;">What Open-Weight LLMs Fit My Machine?</h2>
+      </div>
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <button type="button" class="btn-ghost" onclick="detectBrowserGpu()">🔍 Detect Browser GPU</button>
+        <span id="hwDetectStatus" style="font-size:0.82rem;color:var(--muted);"></span>
+      </div>
+    </div>
+    <div class="grid-3" style="margin:12px 0;">
+      <div>
+        <label style="display:block;font-size:0.84rem;font-weight:600;color:var(--muted);margin-bottom:6px;">Your GPU / Apple Silicon Machine</label>
+        <select id="hwPresetSelect" onchange="renderHardwareFits()"></select>
+      </div>
+      <div>
+        <label style="display:block;font-size:0.84rem;font-weight:600;color:var(--muted);margin-bottom:6px;">Target Context Window</label>
+        <select id="hwCtxSelect" onchange="renderHardwareFits()">
+          <option value="8192" selected>8,192 tokens (8K)</option>
+          <option value="16384">16,384 tokens (16K)</option>
+          <option value="32768">32,768 tokens (32K)</option>
+          <option value="65536">65,536 tokens (64K)</option>
+          <option value="131072">131,072 tokens (128K)</option>
+        </select>
+      </div>
+      <div>
+        <label style="display:block;font-size:0.84rem;font-weight:600;color:var(--muted);margin-bottom:6px;">Filter Models</label>
+        <input type="text" id="hwSearchInput" placeholder="e.g. qwen, llama, deepseek, gemma..." oninput="renderHardwareFits()" />
+      </div>
+    </div>
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px;">
+      <div id="hwSummary" style="font-size:0.9rem;color:var(--text);font-weight:600;">Loading open-weight models...</div>
+      <label style="display:inline-flex;align-items:center;gap:6px;font-size:0.84rem;color:var(--muted);cursor:pointer;">
+        <input type="checkbox" id="hwShowCloud" onchange="renderHardwareFits()" style="width:auto;accent-color:var(--accent);cursor:pointer;" />
+        Show Cloud-Only Too
+      </label>
+    </div>
+    <div class="table-wrap" style="max-height:420px;overflow-y:auto;">
+      <table>
+        <thead>
+          <tr>
+            <th>Open-Weight Model</th>
+            <th>Params</th>
+            <th>Best Fit Quant</th>
+            <th>Est. VRAM (Headroom)</th>
+            <th>Est. Speed</th>
+            <th>Run Command</th>
+          </tr>
+        </thead>
+        <tbody id="hwFitBody"></tbody>
+      </table>
+    </div>
+  </div>
 
   <div class="grid-2">
     <div class="card">
@@ -1597,6 +1663,15 @@ def build_vram_hub_page(models, config, updated_str):
         <label><span>Context Window (KV Cache Tokens)</span> <span id="ctxVal">8,192 tokens</span></label>
         <input type="range" id="ctxSlider" min="2048" max="131072" step="2048" value="8192" oninput="calcHub()" />
       </div>
+      <div class="slider-group">
+        <label><span>Concurrent Requests (Batch Size)</span> <span id="batchVal">1× (single user)</span></label>
+        <select id="batchSelect" onchange="calcHub()">
+          <option value="1" selected>1 concurrent request (local single user)</option>
+          <option value="2">2 concurrent requests (2× KV cache)</option>
+          <option value="4">4 concurrent requests (4× KV cache)</option>
+          <option value="8">8 concurrent requests (8× KV cache)</option>
+        </select>
+      </div>
       <div class="stat-row">
         <span>FP16 / BF16 Full Precision</span>
         <strong id="hubFp16">154.0 GB VRAM</strong>
@@ -1606,6 +1681,10 @@ def build_vram_hub_page(models, config, updated_str):
         <strong id="hubInt8">80.5 GB VRAM</strong>
       </div>
       <div class="stat-row">
+        <span>6-Bit Quantized (Q6_K)</span>
+        <strong id="hubInt6">58.0 GB VRAM</strong>
+      </div>
+      <div class="stat-row">
         <span>4-Bit Quantized (Q4_K_M / AWQ)</span>
         <strong id="hubInt4" style="color:var(--accent-green)">45.5 GB VRAM</strong>
       </div>
@@ -1613,6 +1692,7 @@ def build_vram_hub_page(models, config, updated_str):
         <span>Recommended GPU Tier</span>
         <strong id="hubGpuRec" style="color:var(--accent)">NVIDIA A100 80GB</strong>
       </div>
+      <div id="hubMathFormula" style="margin-top:10px;padding:10px 12px;border-radius:8px;background:#0b0f19;border:1px solid var(--border);font-size:0.82rem;color:var(--muted);"></div>
       <div class="share-row">
         <button type="button" class="btn-ghost" onclick="copyHubLink(this)">🔗 Copy Shareable Link</button>
         <button type="button" class="btn-ghost" onclick="copyHubMd(this)">📋 Copy Markdown Summary</button>
@@ -1657,6 +1737,182 @@ def build_vram_hub_page(models, config, updated_str):
 </main>
 <script>
   const CANONICAL_URL = {json.dumps(canonical)};
+  const OPEN_MODELS_DATA = {open_models_json};
+  const HW_PRESETS = [
+    {{ id: 'rtx3060', name: 'NVIDIA RTX 3060 (12GB)', vramGb: 12, usableGb: 11.5, bwGbps: 360, note: '11.5 GB usable · 360 GB/s' }},
+    {{ id: 'rtx4060ti', name: 'NVIDIA RTX 4060 Ti (16GB)', vramGb: 16, usableGb: 15.0, bwGbps: 288, note: '15.0 GB usable · 288 GB/s' }},
+    {{ id: 'rtx4070tis', name: 'NVIDIA RTX 4070 Ti Super (16GB)', vramGb: 16, usableGb: 15.0, bwGbps: 672, note: '15.0 GB usable · 672 GB/s' }},
+    {{ id: 'rtx3090', name: 'NVIDIA RTX 3090 (24GB)', vramGb: 24, usableGb: 22.5, bwGbps: 936, note: '22.5 GB usable · 936 GB/s' }},
+    {{ id: 'rtx4090', name: 'NVIDIA RTX 4090 (24GB)', vramGb: 24, usableGb: 22.5, bwGbps: 1008, note: '22.5 GB usable · 1,008 GB/s' }},
+    {{ id: 'rtx5090', name: 'NVIDIA RTX 5090 (32GB)', vramGb: 32, usableGb: 30.5, bwGbps: 1792, note: '30.5 GB usable · 1,792 GB/s' }},
+    {{ id: 'dual24', name: '2x NVIDIA RTX 3090 / 4090 (48GB)', vramGb: 48, usableGb: 45.0, bwGbps: 1008, note: '45.0 GB usable · dual-GPU' }},
+    {{ id: 'l40s', name: 'NVIDIA L40S (48GB)', vramGb: 48, usableGb: 46.0, bwGbps: 864, note: '46.0 GB usable · 864 GB/s' }},
+    {{ id: 'a100_80', name: 'NVIDIA A100 (80GB)', vramGb: 80, usableGb: 77.0, bwGbps: 2039, note: '77.0 GB usable · 2,039 GB/s' }},
+    {{ id: 'h100_80', name: 'NVIDIA H100 SXM (80GB)', vramGb: 80, usableGb: 77.0, bwGbps: 3350, note: '77.0 GB usable · 3,350 GB/s' }},
+    {{ id: 'm3_16', name: 'Apple M3 / M4 (16GB Unified)', vramGb: 16, usableGb: 12.0, bwGbps: 120, note: '12.0 GB usable after OS · 120 GB/s' }},
+    {{ id: 'm4pro_24', name: 'Apple M4 Pro (24GB Unified)', vramGb: 24, usableGb: 18.0, bwGbps: 273, note: '18.0 GB usable after OS · 273 GB/s' }},
+    {{ id: 'm4pro_36', name: 'Apple M3 / M4 Pro (36GB Unified)', vramGb: 36, usableGb: 27.0, bwGbps: 273, note: '27.0 GB usable after OS · 273 GB/s' }},
+    {{ id: 'm4max_48', name: 'Apple M4 Max (48GB Unified)', vramGb: 48, usableGb: 36.0, bwGbps: 410, note: '36.0 GB usable after OS · 410 GB/s' }},
+    {{ id: 'm4max_64', name: 'Apple M3 / M4 Max (64GB Unified)', vramGb: 64, usableGb: 52.0, bwGbps: 546, note: '52.0 GB usable after OS · 546 GB/s' }},
+    {{ id: 'm4max_128', name: 'Apple M3 / M4 Max (128GB Unified)', vramGb: 128, usableGb: 110.0, bwGbps: 546, note: '110.0 GB usable after OS · 546 GB/s' }}
+  ];
+
+  function escHtml(s) {{
+    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }}
+
+  function initHwPresets() {{
+    const sel = document.getElementById('hwPresetSelect');
+    if (!sel) return;
+    sel.innerHTML = HW_PRESETS.map(p => `<option value="${{p.id}}"${{p.id === 'rtx4090' ? ' selected' : ''}}>${{escHtml(p.name)}} (${{p.note}})</option>`).join('');
+  }}
+
+  function detectBrowserGpu() {{
+    const statusEl = document.getElementById('hwDetectStatus');
+    let renderer = '';
+    try {{
+      const canvas = document.createElement('canvas');
+      const gl = canvas.getContext('webgl') || canvas.getContext('experimental-webgl');
+      if (gl) {{
+        const ext = gl.getExtension('WEBGL_debug_renderer_info');
+        if (ext) renderer = gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) || '';
+      }}
+    }} catch (e) {{}}
+    const r = renderer.toLowerCase();
+    let matchedId = '';
+    if (r.includes('5090')) matchedId = 'rtx5090';
+    else if (r.includes('4090')) matchedId = 'rtx4090';
+    else if (r.includes('4070 ti')) matchedId = 'rtx4070tis';
+    else if (r.includes('4060 ti')) matchedId = 'rtx4060ti';
+    else if (r.includes('3090')) matchedId = 'rtx3090';
+    else if (r.includes('3060')) matchedId = 'rtx3060';
+    else if (r.includes('h100')) matchedId = 'h100_80';
+    else if (r.includes('a100')) matchedId = 'a100_80';
+    else if (r.includes('l40s')) matchedId = 'l40s';
+    else if (r.includes('apple m4 max') || r.includes('apple m3 max')) matchedId = 'm4max_64';
+    else if (r.includes('apple m4 pro') || r.includes('apple m3 pro')) matchedId = 'm4pro_36';
+    else if (r.includes('apple m')) matchedId = 'm3_16';
+
+    if (matchedId) {{
+      document.getElementById('hwPresetSelect').value = matchedId;
+      statusEl.style.color = 'var(--accent-green)';
+      statusEl.textContent = 'Detected: ' + renderer;
+      renderHardwareFits();
+    }} else {{
+      statusEl.style.color = 'var(--muted)';
+      statusEl.textContent = (renderer ? 'Browser GPU: ' + renderer + ' — ' : '') + 'pick your card above or run pip install tokenbench for exact nvidia-smi / Metal VRAM.';
+    }}
+  }}
+
+  function renderHardwareFits() {{
+    const sel = document.getElementById('hwPresetSelect');
+    const ctxEl = document.getElementById('hwCtxSelect');
+    const qEl = document.getElementById('hwSearchInput');
+    const showCloudEl = document.getElementById('hwShowCloud');
+    const body = document.getElementById('hwFitBody');
+    const sumEl = document.getElementById('hwSummary');
+    if (!sel || !ctxEl || !body) return;
+
+    const hw = HW_PRESETS.find(p => p.id === sel.value) || HW_PRESETS[4];
+    const ctx = parseFloat(ctxEl.value) || 8192;
+    const q = (qEl ? qEl.value : '').toLowerCase().trim();
+    const showCloud = showCloudEl ? showCloudEl.checked : false;
+
+    const evaluated = [];
+    let fitCount = 0;
+    OPEN_MODELS_DATA.forEach(m => {{
+      if (q && !m.name.toLowerCase().includes(q) && !m.ollama.toLowerCase().includes(q)) return;
+      const p = m.paramsB;
+      const kv = (ctx / 8192) * (p * 0.025) + Math.max(0, (ctx - 8192) / 8192) * (p * 0.025);
+      const q4Weights = p * 0.55;
+      const q6Weights = p * 0.78;
+      const q8Weights = p * 1.05;
+      const fp16Weights = p * 2.05;
+      const overhead = 1.5;
+
+      const tiers = [
+        {{ quant: 'FP16', needed: fp16Weights + (kv * 2.0) + overhead, weights: fp16Weights }},
+        {{ quant: 'Q8_0', needed: q8Weights + (kv * 1.2) + overhead, weights: q8Weights }},
+        {{ quant: 'Q6_K', needed: q6Weights + (kv * 1.1) + overhead, weights: q6Weights }},
+        {{ quant: 'Q4_K_M', needed: q4Weights + kv + overhead, weights: q4Weights }}
+      ];
+
+      let best = null;
+      for (const t of tiers) {{
+        if (hw.usableGb >= t.needed) {{
+          best = t;
+          break;
+        }}
+      }}
+
+      if (best) {{
+        fitCount++;
+        const headroom = hw.usableGb - best.needed;
+        const isGreat = hw.usableGb >= best.needed * 1.20;
+        const estTok = Math.min(350, Math.max(1, Math.round((hw.bwGbps * 0.72) / Math.max(best.weights, 0.5))));
+        evaluated.push({{
+          m,
+          fits: true,
+          quant: best.quant,
+          needed: best.needed,
+          headroom,
+          isGreat,
+          estTok
+        }});
+      }} else if (showCloud) {{
+        const q4Need = tiers[3].needed;
+        evaluated.push({{
+          m,
+          fits: false,
+          quant: 'Cloud GPU',
+          needed: q4Need,
+          headroom: hw.usableGb - q4Need,
+          isGreat: false,
+          estTok: 0
+        }});
+      }}
+    }});
+
+    evaluated.sort((a, b) => {{
+      if (a.fits !== b.fits) return a.fits ? -1 : 1;
+      return b.m.paramsB - a.m.paramsB;
+    }});
+
+    const totalFiltered = q
+      ? OPEN_MODELS_DATA.filter(m => m.name.toLowerCase().includes(q) || m.ollama.toLowerCase().includes(q)).length
+      : OPEN_MODELS_DATA.length;
+    sumEl.textContent = `${{hw.name}} (${{hw.usableGb}} GB usable · ${{hw.bwGbps.toLocaleString()}} GB/s): ${{fitCount}} of ${{totalFiltered}} open-weight models fit @ ${{ctx.toLocaleString()}} ctx`;
+
+    if (!evaluated.length) {{
+      body.innerHTML = '<tr><td colspan="6" style="color:var(--muted);">No local models fit this filter/context. Try checking "Show Cloud-Only Too" or picking a larger GPU.</td></tr>';
+      return;
+    }}
+
+    body.innerHTML = evaluated.map(item => {{
+      const gradeBadge = item.fits
+        ? (item.isGreat
+            ? '<span class="badge badge-green" style="margin:0 0 0 6px;">Great</span>'
+            : '<span class="badge badge-warn" style="margin:0 0 0 6px;">Tight</span>')
+        : '<span class="badge" style="margin:0 0 0 6px;background:rgba(148,163,184,0.16);color:var(--muted);">Need GPU</span>';
+      const headroomStr = item.fits
+        ? `+${{item.headroom.toFixed(1)}} GB free`
+        : `${{item.headroom.toFixed(1)}} GB short`;
+      const speedStr = item.fits ? `~${{item.estTok}} tok/s` : 'Cloud GPU';
+      const cmdEsc = escHtml(item.m.ollama);
+      const cmdCell = item.fits
+        ? `<div style="display:flex;align-items:center;gap:6px;"><code style="font-size:0.78rem;color:#a5f3fc;">${{cmdEsc}}</code><button type="button" class="btn-ghost cmd-copy" data-cmd="${{cmdEsc}}" onclick="copyCmd(this)">Copy</button></div>`
+        : `<a href="gpu-cloud-pricing.html" style="font-size:0.82rem;">Rent Cloud GPU →</a>`;
+      return `<tr>
+        <td><a href="vram/${{escHtml(item.m.slug)}}-vram-requirements.html"><strong>${{escHtml(item.m.name)}}</strong></a></td>
+        <td>${{item.m.paramsB}}B</td>
+        <td><strong>${{escHtml(item.quant)}}</strong>${{gradeBadge}}</td>
+        <td>${{item.needed.toFixed(1)}} GB <small style="color:var(--muted);">(${{headroomStr}})</small></td>
+        <td>${{speedStr}}</td>
+        <td>${{cmdCell}}</td>
+      </tr>`;
+    }}).join('');
+  }}
+
   function setParamPreset(val) {{
     document.getElementById('paramSlider').value = val;
     calcHub();
@@ -1664,16 +1920,28 @@ def build_vram_hub_page(models, config, updated_str):
   function calcHub() {{
     const p = parseFloat(document.getElementById('paramSlider').value);
     const ctx = parseFloat(document.getElementById('ctxSlider').value);
+    const batch = parseFloat((document.getElementById('batchSelect') || {{ value: '1' }}).value) || 1;
     document.getElementById('paramVal').textContent = p + 'B';
     document.getElementById('ctxVal').textContent = ctx.toLocaleString() + ' tokens';
+    const batchValEl = document.getElementById('batchVal');
+    if (batchValEl) batchValEl.textContent = batch === 1 ? '1× (single user)' : `${{batch}}× concurrent (${{batch}}× KV cache)`;
 
-    const kvExtraGb = Math.max(0, (ctx - 8192) / 8192) * (p * 0.025);
-    const fp16 = (p * 2.2) + (kvExtraGb * 2);
-    const int8 = (p * 1.15) + (kvExtraGb * 1.2);
-    const int4 = (p * 0.65) + kvExtraGb;
+    const kvBase = ((ctx / 8192) * (p * 0.025) + Math.max(0, (ctx - 8192) / 8192) * (p * 0.025)) * batch;
+    const overhead = 1.5;
+    const q4Weights = p * 0.55;
+    const q6Weights = p * 0.78;
+    const q8Weights = p * 1.05;
+    const fp16Weights = p * 2.05;
+
+    const fp16 = fp16Weights + (kvBase * 2.0) + overhead;
+    const int8 = q8Weights + (kvBase * 1.2) + overhead;
+    const int6 = q6Weights + (kvBase * 1.1) + overhead;
+    const int4 = q4Weights + kvBase + overhead;
 
     document.getElementById('hubFp16').textContent = fp16.toFixed(1) + ' GB VRAM';
     document.getElementById('hubInt8').textContent = int8.toFixed(1) + ' GB VRAM';
+    const int6El = document.getElementById('hubInt6');
+    if (int6El) int6El.textContent = int6.toFixed(1) + ' GB VRAM';
     document.getElementById('hubInt4').textContent = int4.toFixed(1) + ' GB VRAM';
 
     let rec = '1x RTX 4090 (24GB)';
@@ -1681,6 +1949,11 @@ def build_vram_hub_page(models, config, updated_str):
     else if (int4 > 75) rec = '2x H100 / A100 (160GB VRAM)';
     else if (int4 > 22) rec = '1x A100 / H100 (80GB VRAM)';
     document.getElementById('hubGpuRec').textContent = rec;
+
+    const mathEl = document.getElementById('hubMathFormula');
+    if (mathEl) {{
+      mathEl.innerHTML = `<strong>Math Breakdown (Q4_K_M):</strong> Weights <code>${{q4Weights.toFixed(1)}} GB</code> + KV Cache <code>${{kvBase.toFixed(1)}} GB</code> (batch ${{batch}}× @ ${{(ctx / 1024).toFixed(0)}}K) + Runtime Overhead <code>${{overhead.toFixed(1)}} GB</code> = <strong>${{int4.toFixed(1)}} GB</strong>`;
+    }}
 
     const w = parseFloat(document.getElementById('wattSlider').value);
     const kwh = parseFloat(document.getElementById('kwhSlider').value);
@@ -1696,10 +1969,11 @@ def build_vram_hub_page(models, config, updated_str):
   function getHubUrl() {{
     const p = document.getElementById('paramSlider').value;
     const ctx = document.getElementById('ctxSlider').value;
+    const batch = (document.getElementById('batchSelect') || {{ value: '1' }}).value;
     const w = document.getElementById('wattSlider').value;
     const kwh = document.getElementById('kwhSlider').value;
     const hrs = document.getElementById('hrsSlider').value;
-    return `${{CANONICAL_URL}}?p=${{p}}&ctx=${{ctx}}&w=${{w}}&kwh=${{kwh}}&hrs=${{hrs}}`;
+    return `${{CANONICAL_URL}}?p=${{p}}&ctx=${{ctx}}${{batch !== '1' ? '&batch=' + batch : ''}}&w=${{w}}&kwh=${{kwh}}&hrs=${{hrs}}`;
   }}
   function copyHubLink(btn) {{
     navigator.clipboard.writeText(getHubUrl());
@@ -1721,9 +1995,12 @@ def build_vram_hub_page(models, config, updated_str):
     setTimeout(() => btn.textContent = orig, 2000);
   }}
   (function() {{
+    initHwPresets();
+    renderHardwareFits();
     const q = new URLSearchParams(window.location.search);
     if (q.get('p')) document.getElementById('paramSlider').value = q.get('p');
     if (q.get('ctx')) document.getElementById('ctxSlider').value = q.get('ctx');
+    if (q.get('batch') && document.getElementById('batchSelect')) document.getElementById('batchSelect').value = q.get('batch');
     if (q.get('w')) document.getElementById('wattSlider').value = q.get('w');
     if (q.get('kwh')) document.getElementById('kwhSlider').value = q.get('kwh');
     if (q.get('hrs')) document.getElementById('hrsSlider').value = q.get('hrs');
@@ -1912,8 +2189,11 @@ def build_comparison_page(m1, m2, config, updated_str):
 def build_gpu_page(config, updated_str):
     base_url = config["base_url"].rstrip("/")
     canonical = f"{base_url}/gpu-cloud-pricing.html"
-    title = "Cloud GPU Price Comparison (2026): H100, A100, RTX 4090 Hourly Rates"
-    desc = "Compare hourly Cloud GPU rental prices across RunPod, Vast.ai, Vultr, and DigitalOcean. Find the cheapest GPU for LLM inference and fine-tuning."
+    title = "Cloud GPU Price Comparison (2026): H200, H100, A100, RTX 5090 & 4090 Rates"
+    desc = "Compare hourly Cloud GPU rental prices across RunPod and Vast.ai (RTX 4090, RTX 5090, L40S, A100, H100, H200), estimate cluster budgets, spot savings, and hardware payback."
+
+    aff_runpod = config["affiliates"]["runpod"]
+    aff_vast = config["affiliates"]["vastai"]
 
     json_ld = {
         "@context": "https://schema.org",
@@ -1921,24 +2201,40 @@ def build_gpu_page(config, updated_str):
         "mainEntity": [
             {
                 "@type": "Question",
-                "name": "How much does it cost to rent an NVIDIA H100, A100, or RTX 4090 per hour?",
+                "name": "How much does it cost to rent an NVIDIA H200, H100, A100, or RTX 4090 per hour?",
                 "acceptedAnswer": {
                     "@type": "Answer",
-                    "text": "On-demand Cloud GPU rental rates start around $0.39/hr for an NVIDIA RTX 4090 (24GB VRAM) on Vast.ai, $1.39/hr for an NVIDIA A100 (80GB VRAM) on RunPod, and $2.69/hr for an NVIDIA H100 SXM (80GB VRAM)."
+                    "text": "On-demand Cloud GPU rental rates start around $0.39/hr for an NVIDIA RTX 4090 (24GB VRAM) on Vast.ai, $0.69/hr for an RTX 5090 (32GB), $1.39/hr for an NVIDIA A100 (80GB) on RunPod, $2.69/hr for an H100 SXM (80GB), and $3.49/hr for an H200 SXM (141GB)."
                 }
             }
         ]
     }
 
+    gpu_catalog = [
+        {"id": "rtx4090", "name": "NVIDIA RTX 4090 (24GB VRAM)", "vram_gb": 24, "hourly_usd": 0.39, "bw_gbps": 1008, "throughput_tok_sec": 85, "approx_buy_usd": 1799, "provider_key": "vastai", "best_for": "7B to 14B models & Q4 quantized 32B models"},
+        {"id": "rtx5090", "name": "NVIDIA RTX 5090 (32GB GDDR7)", "vram_gb": 32, "hourly_usd": 0.69, "bw_gbps": 1792, "throughput_tok_sec": 125, "approx_buy_usd": 2299, "provider_key": "vastai", "best_for": "32B models at 32K–64K context & Q8 24B models"},
+        {"id": "l40s_48gb", "name": "NVIDIA L40S (48GB VRAM)", "vram_gb": 48, "hourly_usd": 0.79, "bw_gbps": 864, "throughput_tok_sec": 75, "approx_buy_usd": 6800, "provider_key": "runpod", "best_for": "70B Q4 single-GPU hosting & long-context 32B"},
+        {"id": "a100_80gb", "name": "NVIDIA A100 (80GB VRAM)", "vram_gb": 80, "hourly_usd": 1.39, "bw_gbps": 2039, "throughput_tok_sec": 95, "approx_buy_usd": 12000, "provider_key": "runpod", "best_for": "32B to 70B models (Llama 3.3 70B, Qwen 72B)"},
+        {"id": "h100_80gb", "name": "NVIDIA H100 SXM (80GB VRAM)", "vram_gb": 80, "hourly_usd": 2.69, "bw_gbps": 3350, "throughput_tok_sec": 150, "approx_buy_usd": 28000, "provider_key": "runpod", "best_for": "High-concurrency production LLM inference & 70B+"},
+        {"id": "h200_141gb", "name": "NVIDIA H200 SXM (141GB HBM3e)", "vram_gb": 141, "hourly_usd": 3.49, "bw_gbps": 4800, "throughput_tok_sec": 185, "approx_buy_usd": 36000, "provider_key": "runpod", "best_for": "70B FP16 or 123B–235B models on a single GPU"},
+        {"id": "dual_h100", "name": "2x NVIDIA H100 (160GB VRAM)", "vram_gb": 160, "hourly_usd": 5.38, "bw_gbps": 6700, "throughput_tok_sec": 210, "approx_buy_usd": 56000, "provider_key": "runpod", "best_for": "100B+ & MoE open-weight models (Llama 4 Scout)"},
+        {"id": "octo_h100", "name": "8x NVIDIA H100 Node (640GB VRAM)", "vram_gb": 640, "hourly_usd": 21.52, "bw_gbps": 26800, "throughput_tok_sec": 420, "approx_buy_usd": 240000, "provider_key": "runpod", "best_for": "Full DeepSeek V3/R1 (671B) & Llama 4 Maverick clusters"},
+    ]
+    gpu_catalog_json = json.dumps(gpu_catalog)
+    gpu_select_opts = "".join(
+        f'<option value="{i}">{html.escape(g["name"])} (${g["hourly_usd"]:.2f}/hr · {g["vram_gb"]} GB)</option>'
+        for i, g in enumerate(gpu_catalog)
+    )
+
     rows = ""
-    for gpu in config["gpu_tiers"]:
+    for gpu in gpu_catalog:
         aff = config["affiliates"][gpu["provider_key"]]
         rows += f"""
-        <tr>
+        <tr class="gpu-row" data-vram="{gpu['vram_gb']}" data-rate="{gpu['hourly_usd']}" data-bw="{gpu['bw_gbps']}">
           <td><strong>{html.escape(gpu['name'])}</strong></td>
           <td>{gpu['vram_gb']} GB</td>
           <td><strong style="color:var(--accent-green)">${gpu['hourly_usd']:.2f}/hr</strong> (${gpu['hourly_usd']*24*30:,.0f}/mo)</td>
-          <td>~{gpu['throughput_tok_sec']} tok/s</td>
+          <td>{gpu['bw_gbps']:,} GB/s <small style="color:var(--muted)">(~{gpu['throughput_tok_sec']} tok/s)</small></td>
           <td>{html.escape(gpu['best_for'])}</td>
           <td><a href="{html.escape(aff['url'])}" target="_blank" rel="nofollow sponsored" data-track-cta="gpu_matrix_{gpu['id']}" class="btn-cta">{html.escape(aff['cta_text'])}</a></td>
         </tr>
@@ -1965,25 +2261,88 @@ def build_gpu_page(config, updated_str):
 <main class="container">
   <section class="hero">
     <span class="badge">Live Cloud GPU &amp; VPS Benchmark</span>
-    <h1>Cloud GPU Hourly Price Comparison (H100, A100, RTX 4090)</h1>
-    <p>Compare on-demand GPU instances and claim free developer cloud credits for self-hosting LLMs, Stable Diffusion, and AI agents.</p>
+    <h1>Cloud GPU Hourly Price Comparison (H200, H100, A100, RTX 5090 &amp; 4090)</h1>
+    <p>Compare on-demand and spot GPU rental budgets, check effective $/1M token cost and buy-vs-rent payback, and claim free developer cloud credits.</p>
   </section>
 
+  <div class="card" id="gpuRentalCalc" style="margin-bottom:24px;border-color:rgba(56,189,248,0.45);">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px;">
+      <div>
+        <span class="badge badge-green" style="margin-bottom:4px;">Interactive Cloud GPU Rental Budget &amp; Spot vs. Buy</span>
+        <h2 style="margin-bottom:2px;">Estimate Cluster Spend &amp; Effective Token Cost</h2>
+      </div>
+      <label style="display:inline-flex;align-items:center;gap:7px;font-size:0.86rem;font-weight:600;cursor:pointer;color:var(--text);">
+        <input type="checkbox" id="gpuSpotToggle" onchange="calcGpuBudget()" style="width:auto;accent-color:var(--accent-green);cursor:pointer;" />
+        Spot / Interruptible (-35% est.)
+      </label>
+    </div>
+    <div class="grid-2" style="margin:12px 0 6px;">
+      <div>
+        <label style="display:block;font-size:0.85rem;font-weight:600;color:var(--muted);margin-bottom:6px;">Select Cloud GPU Tier</label>
+        <select id="gpuCalcSelect" onchange="calcGpuBudget()">
+          {gpu_select_opts}
+        </select>
+      </div>
+      <div class="slider-group" style="margin-bottom:4px;">
+        <label><span>GPU / Node Count</span> <span id="gpuCountVal" style="color:var(--accent)">1×</span></label>
+        <input type="range" id="gpuCountSlider" min="1" max="8" step="1" value="1" oninput="calcGpuBudget()" />
+      </div>
+      <div class="slider-group" style="margin-bottom:4px;">
+        <label><span>Active Hours per Day</span> <span id="gpuHrsVal" style="color:var(--accent)">24 hrs/day</span></label>
+        <input type="range" id="gpuHrsSlider" min="1" max="24" step="1" value="24" oninput="calcGpuBudget()" />
+      </div>
+      <div class="slider-group" style="margin-bottom:4px;">
+        <label><span>Active Days per Month</span> <span id="gpuDaysVal" style="color:var(--accent)">30 days/mo</span></label>
+        <input type="range" id="gpuDaysSlider" min="1" max="30" step="1" value="30" oninput="calcGpuBudget()" />
+      </div>
+    </div>
+    <div class="grid-3" style="margin:14px 0 12px;">
+      <div style="padding:14px;border-radius:10px;background:#0b0f19;border:1px solid var(--border);">
+        <div style="font-size:0.8rem;color:var(--muted);margin-bottom:4px;">Cluster Capacity</div>
+        <strong id="gpuCalcCap" style="font-size:1.35rem;color:#fff;">24 GB VRAM</strong>
+        <div id="gpuCalcSpeed" style="font-size:0.8rem;color:var(--muted);margin-top:4px;">—</div>
+      </div>
+      <div style="padding:14px;border-radius:10px;background:#0b0f19;border:1px solid var(--border);">
+        <div style="font-size:0.8rem;color:var(--muted);margin-bottom:4px;">Estimated Rental Budget</div>
+        <strong id="gpuCalcMonthly" style="font-size:1.35rem;color:var(--accent-green);">$280.80/mo</strong>
+        <div id="gpuCalcBreakdown" style="font-size:0.8rem;color:var(--muted);margin-top:4px;">—</div>
+      </div>
+      <div style="padding:14px;border-radius:10px;background:#0b0f19;border:1px solid var(--border);">
+        <div style="font-size:0.8rem;color:var(--muted);margin-bottom:4px;">Est. Cost / 1M Output &amp; Buy Payback</div>
+        <strong id="gpuCalcPer1M" style="font-size:1.35rem;color:var(--accent);">$0.00 / 1M</strong>
+        <div id="gpuCalcPayback" style="font-size:0.8rem;color:var(--muted);margin-top:4px;">—</div>
+      </div>
+    </div>
+    <div style="display:flex;gap:12px;flex-wrap:wrap;">
+      <a href="{html.escape(aff_runpod['url'])}" target="_blank" rel="nofollow sponsored" data-track-cta="gpu_calc_runpod" class="btn-cta">{html.escape(aff_runpod['cta_text'])}</a>
+      <a href="{html.escape(aff_vast['url'])}" target="_blank" rel="nofollow sponsored" data-track-cta="gpu_calc_vastai" class="btn-cta btn-green">{html.escape(aff_vast['cta_text'])}</a>
+    </div>
+  </div>
+
   <div class="card">
-    <h2>On-Demand Cloud GPU Pricing Matrix</h2>
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+      <h2 style="margin-bottom:0;">On-Demand Cloud GPU Pricing Matrix</h2>
+      <div class="filter-bar" id="gpuVramFilters" style="margin-bottom:0;">
+        <button type="button" class="filter-pill active" onclick="filterGpuVram(0, this)">All ({len(gpu_catalog)})</button>
+        <button type="button" class="filter-pill" onclick="filterGpuVram(24, this)">&gt;=24 GB</button>
+        <button type="button" class="filter-pill" onclick="filterGpuVram(48, this)">&gt;=48 GB</button>
+        <button type="button" class="filter-pill" onclick="filterGpuVram(80, this)">&gt;=80 GB</button>
+        <button type="button" class="filter-pill" onclick="filterGpuVram(140, this)">&gt;=140 GB</button>
+      </div>
+    </div>
     <div class="table-wrap">
       <table>
         <thead>
           <tr>
             <th>GPU Instance</th>
-            <th>VRAM</th>
-            <th>On-Demand Rate</th>
-            <th>Est. Speed</th>
+            <th class="sortable" onclick="sortGpuTable('vram')">VRAM ↕</th>
+            <th class="sortable" onclick="sortGpuTable('rate')">On-Demand Rate ↕</th>
+            <th class="sortable" onclick="sortGpuTable('bw')">Bandwidth &amp; Speed ↕</th>
             <th>Best Workload</th>
             <th>Deploy</th>
           </tr>
         </thead>
-        <tbody>
+        <tbody id="gpuTableBody">
           {rows}
         </tbody>
       </table>
@@ -2004,6 +2363,70 @@ def build_gpu_page(config, updated_str):
     <a href="{html.escape(config.get('sponsor_inquiry_url', 'https://github.com/stigla610/ai-cost-engine/issues'))}" target="_blank" rel="noopener" data-track-cta="sponsor_inquiry" class="btn-cta">📣 Sponsor a Featured GPU Tier →</a>
   </div>
 </main>
+<script>
+  const GPU_CATALOG = {gpu_catalog_json};
+  let gpuSortCol = '';
+  let gpuSortAsc = true;
+
+  function calcGpuBudget() {{
+    const idx = parseInt((document.getElementById('gpuCalcSelect') || {{ value: '0' }}).value, 10) || 0;
+    const g = GPU_CATALOG[idx] || GPU_CATALOG[0];
+    const count = parseFloat(document.getElementById('gpuCountSlider').value) || 1;
+    const hrs = parseFloat(document.getElementById('gpuHrsSlider').value) || 24;
+    const days = parseFloat(document.getElementById('gpuDaysSlider').value) || 30;
+    const spotOn = document.getElementById('gpuSpotToggle').checked;
+
+    document.getElementById('gpuCountVal').textContent = count + '×';
+    document.getElementById('gpuHrsVal').textContent = hrs + ' hrs/day';
+    document.getElementById('gpuDaysVal').textContent = days + ' days/mo';
+
+    const rateMultiplier = spotOn ? 0.65 : 1.0;
+    const effHourly = g.hourly_usd * count * rateMultiplier;
+    const dailyCost = effHourly * hrs;
+    const monthlyCost = dailyCost * days;
+
+    const totalVram = g.vram_gb * count;
+    const estTokSec = Math.round(g.throughput_tok_sec * Math.pow(count, 0.72));
+    const totalBw = g.bw_gbps * count;
+
+    document.getElementById('gpuCalcCap').textContent = totalVram.toLocaleString() + ' GB VRAM';
+    document.getElementById('gpuCalcSpeed').textContent = `${{totalBw.toLocaleString()}} GB/s · ~${{estTokSec.toLocaleString()}} tok/s est.`;
+
+    document.getElementById('gpuCalcMonthly').textContent = '$' + monthlyCost.toLocaleString(undefined, {{minimumFractionDigits: 2, maximumFractionDigits: 2}}) + '/mo';
+    document.getElementById('gpuCalcBreakdown').textContent = `$${{effHourly.toFixed(2)}}/hr (${{spotOn ? 'Spot -35%' : 'On-demand'}}) · $${{dailyCost.toFixed(2)}}/day`;
+
+    const tokPerHour = estTokSec * 3600 * 0.7;
+    const per1m = tokPerHour > 0 ? (effHourly / (tokPerHour / 1e6)) : 0;
+    const capex = (g.approx_buy_usd || 2000) * count;
+    const paybackMonths = monthlyCost > 0 ? (capex / monthlyCost) : 0;
+    document.getElementById('gpuCalcPer1M').textContent = '$' + per1m.toFixed(2) + ' / 1M tok';
+    document.getElementById('gpuCalcPayback').textContent = `Buy CapEx ~$${{capex.toLocaleString()}} ≈ ${{paybackMonths.toFixed(1)}} mo rent`;
+  }}
+
+  function filterGpuVram(minGb, btn) {{
+    document.querySelectorAll('#gpuVramFilters .filter-pill').forEach(b => b.classList.remove('active'));
+    if (btn) btn.classList.add('active');
+    document.querySelectorAll('#gpuTableBody .gpu-row').forEach(r => {{
+      const v = parseFloat(r.getAttribute('data-vram') || '0');
+      r.style.display = (v >= minGb) ? '' : 'none';
+    }});
+  }}
+
+  function sortGpuTable(col) {{
+    if (gpuSortCol === col) gpuSortAsc = !gpuSortAsc;
+    else {{ gpuSortCol = col; gpuSortAsc = true; }}
+    const tbody = document.getElementById('gpuTableBody');
+    const rows = Array.from(tbody.querySelectorAll('.gpu-row'));
+    rows.sort((a, b) => {{
+      const va = parseFloat(a.getAttribute('data-' + col) || '0');
+      const vb = parseFloat(b.getAttribute('data-' + col) || '0');
+      return gpuSortAsc ? (va - vb) : (vb - va);
+    }});
+    rows.forEach(r => tbody.appendChild(r));
+  }}
+
+  calcGpuBudget();
+</script>
 """
     page += shared_footer(config, updated_str, prefix="")
     return page
