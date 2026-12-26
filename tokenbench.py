@@ -194,12 +194,20 @@ def _estimate_params_b(model_id, name):
         return 104.0
     if "command-r" in combined:
         return 35.0
-    if "kimi-k2" in combined:
+    if "kimi-k2" in combined or "kimi-k3" in combined:
         return 1000.0
     if "glm-4.5-air" in combined:
         return 106.0
     if "glm-4.5" in combined or "glm-5" in combined:
         return 355.0
+    if re.search(r"\b(nano|micro|lite)\b", combined):
+        return 4.0
+    if re.search(r"\b(mini|flash|haiku|small)\b", combined):
+        return 8.0
+    if re.search(r"\b(opus|ultra|gpt-6|grok-4|o3-pro|o4-pro)\b", combined):
+        return 200.0
+    if re.search(r"\b(pro|max|large|sonnet|gpt-5|gpt-4|claude|gemini-3|gemini-4|o1|o3|o4|grok)\b", combined):
+        return 70.0
     return 32.0
 
 

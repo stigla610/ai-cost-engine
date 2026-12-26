@@ -285,8 +285,8 @@ def render_deploy_card(m, config):
     {render_cmd_box("3. Docker / Cloud GPU Pod (RunPod & Vast.ai)", cmds["docker_cmd"])}
     {render_cmd_box("4. Local GPU Compatibility CLI Check (Detects nvidia-smi / Apple Silicon)", cmds["cli_cmd"])}
     <div style="margin-top:16px;display:flex;gap:12px;flex-wrap:wrap;">
-      <a href="{html.escape(aff_runpod['url'])}" target="_blank" rel="nofollow sponsored" class="btn-cta">Launch vLLM / Ollama Template on RunPod →</a>
-      <a href="{html.escape(aff_vast['url'])}" target="_blank" rel="nofollow sponsored" class="btn-cta btn-green">Rent Cheap GPUs on Vast.ai →</a>
+      <a href="{html.escape(aff_runpod['url'])}" target="_blank" rel="nofollow sponsored" data-track-cta="deploy_card_runpod" class="btn-cta">Launch vLLM / Ollama Template on RunPod →</a>
+      <a href="{html.escape(aff_vast['url'])}" target="_blank" rel="nofollow sponsored" data-track-cta="deploy_card_vastai" class="btn-cta btn-green">Rent Cheap GPUs on Vast.ai →</a>
     </div>
   </div>"""
 
@@ -482,7 +482,7 @@ def estimate_params_b(model_id, name):
         return 104.0
     if "command-r" in combined:
         return 35.0
-    if "kimi-k2" in combined:
+    if "kimi-k2" in combined or "kimi-k3" in combined:
         return 1000.0
     if "glm-4.5-air" in combined:
         return 106.0
@@ -496,7 +496,9 @@ def estimate_params_b(model_id, name):
         return 8.0
 
     # 6. Flagship / Large / Pro tiers (for open-weight equivalent comparison)
-    if re.search(r"\b(opus|ultra|pro|max|large|gpt-5|gpt-4|claude|o1|o3|grok)\b", combined):
+    if re.search(r"\b(opus|ultra|gpt-6|grok-4|o3-pro|o4-pro)\b", combined):
+        return 200.0
+    if re.search(r"\b(pro|max|large|sonnet|gpt-5|gpt-4|claude|gemini-3|gemini-4|o1|o3|o4|grok)\b", combined):
         return 70.0
 
     return 32.0
@@ -978,6 +980,7 @@ def shared_footer(config, updated_str, prefix=""):
     <p style="margin-top:8px;">Links to cloud GPU &amp; hardware providers include partner referral links at zero extra cost to you, keeping our calculators 100% free.</p>
     <p style="margin-top:8px;">
       <a href="{prefix}index.html">All AI Models</a> ·
+      <a href="{prefix}directory.html">Full A-Z Model &amp; VRAM Directory</a> ·
       <a href="{prefix}vram-electricity-calculator.html">VRAM &amp; Local GPU Electricity Calculator</a> ·
       <a href="{prefix}gpu-cloud-pricing.html">Cloud GPU Price Directory</a> ·
       <a href="{prefix}benchmarks.html">2026 Benchmarks &amp; Guides</a> ·
@@ -1362,7 +1365,7 @@ def build_model_page(m, all_models, config, updated_str):
     page += shared_footer(config, updated_str, prefix="../")
     return page
 
-def build_vram_page(m, config, updated_str):
+def build_vram_page(m, all_models, config, updated_str):
     base_url = config["base_url"].rstrip("/")
     vram_slug = f"{m['slug']}-vram-requirements"
     canonical = f"{base_url}/vram/{vram_slug}.html"
@@ -1374,6 +1377,29 @@ def build_vram_page(m, config, updated_str):
     out_fmt = format_price(m["output_1m"])
     slider_max = max(192, int((m["vram_fp16"] // 32 + 2) * 32))
 
+    # Build 8 related VRAM guide links (4 closest-size open-weight + 4 top popular models)
+    open_candidates = [x for x in all_models if x["is_open_weight"] and not x["is_secondary"] and x["slug"] != m["slug"]]
+    closest_open = sorted(open_candidates, key=lambda x: (abs(x["params_b"] - m["params_b"]), x["blended_1m"]))
+    related_vram = []
+    seen_rel = set()
+    for x in closest_open[:4]:
+        related_vram.append(x)
+        seen_rel.add(x["slug"])
+    for x in all_models:
+        if len(related_vram) >= 8:
+            break
+        if x["slug"] == m["slug"] or x["slug"] in seen_rel or x["is_secondary"]:
+            continue
+        related_vram.append(x)
+        seen_rel.add(x["slug"])
+    related_vram_cards = "".join(
+        f'<a href="{x["slug"]}-vram-requirements.html" class="card" style="display:block;padding:12px 16px;text-decoration:none;">'
+        f'<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;"><strong style="color:#fff;font-size:0.92rem;">{html.escape(x["name"])}</strong>'
+        f'<span class="badge {"badge-green" if x["is_open_weight"] else "badge-warn"}" style="margin:0;font-size:0.68rem;">{"Open" if x["is_open_weight"] else "API Eq."}</span></div>'
+        f'<div style="color:var(--muted);font-size:0.8rem;margin-top:4px;">~{x["params_b"]:g}B · Q4: {x["vram_int4"]} GB · FP16: {x["vram_fp16"]} GB →</div></a>'
+        for x in related_vram
+    )
+
     if m["is_open_weight"]:
         title = f"{m['name']} VRAM Requirements & GPU Hardware Calculator (FP16, Q8, Q4)"
         desc = f"How much VRAM do you need to run {m['name']} locally? See exact memory requirements for FP16 ({m['vram_fp16']} GB), 8-bit ({m['vram_int8']} GB), and 4-bit GGUF/AWQ ({m['vram_int4']} GB) plus Cloud GPU rental costs."
@@ -1384,6 +1410,20 @@ def build_vram_page(m, config, updated_str):
         card2_title = f"Can My Local GPU Run {html.escape(m['name'])}?"
         faq_a = f"Running {m['name']} (~{m['params_b']:g}B parameters) requires approximately {m['vram_fp16']} GB VRAM in 16-bit (FP16/BF16), {m['vram_int8']} GB VRAM in 8-bit (Q8_0) quantization, and {m['vram_int4']} GB VRAM in 4-bit (Q4_K_M / AWQ) quantization including KV cache overhead."
     else:
+        alt_models = []
+        seen_provs = set()
+        for cand in closest_open:
+            if cand["raw_provider"] in seen_provs:
+                continue
+            alt_models.append(cand)
+            seen_provs.add(cand["raw_provider"])
+            if len(alt_models) >= 3:
+                break
+        alt_links_html = " · ".join(
+            f'<a href="{a["slug"]}-vram-requirements.html" style="color:#fff;text-decoration:underline;"><strong>{html.escape(a["name"])}</strong> ({a["vram_int4"]} GB Q4)</a>'
+            for a in alt_models
+        )
+        alt_block = f'<div style="margin-top:8px;">Closest open-weight alternatives you can self-host: {alt_links_html}</div>' if alt_models else ""
         title = f"Can You Run {m['name']} Locally? VRAM Equivalent & Open-Weight Alternatives"
         desc = f"{m['name']} is a proprietary Cloud API. See the exact GPU VRAM required ({m['vram_int4']} GB Q4 / {m['vram_fp16']} GB FP16) to run an equivalent ~{m['params_b']:g}B open-weight alternative locally or on RunPod/Vast.ai."
         hero_h1 = f"{html.escape(m['name'])}: Local VRAM Equivalent &amp; Self-Hosting Guide"
@@ -1391,6 +1431,10 @@ def build_vram_page(m, config, updated_str):
         notice_html = f"""
   <div class="notice-box">
     <strong>ℹ️ Closed-Weight API Notice:</strong> {html.escape(m['name'])} weights are proprietary to {html.escape(m['provider'])} and cannot be downloaded as local GGUF/Safetensors files. The calculator below shows the hardware and VRAM required to run an <strong>equivalent ~{m['params_b']:g}B parameter open-weight alternative</strong> locally or on a dedicated Cloud GPU.
+    {alt_block}
+    <div style="margin-top:12px;">
+      <a href="{html.escape(aff_runpod['url'])}" target="_blank" rel="nofollow sponsored" data-track-cta="vram_notice_runpod" class="btn-cta">Deploy Open-Weight Equivalent on {html.escape(gpu['name'])} (${gpu['hourly_usd']:.2f}/hr) →</a>
+    </div>
   </div>"""
         card1_title = f"Equivalent Open-Weight VRAM (~{m['params_b']:g}B Class Model)"
         card2_title = f"Can My GPU Run a ~{m['params_b']:g}B Open-Weight Alternative?"
@@ -1483,6 +1527,15 @@ def build_vram_page(m, config, updated_str):
   </div>
   {render_deploy_card(m, config)}
   {render_hardware_buy_card(m, config)}
+  <div class="card" style="margin-top:24px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
+      <h2 style="margin-bottom:0;">Related LLM VRAM &amp; Self-Hosting Guides</h2>
+      <a href="../directory.html#vram-guides" style="font-size:0.86rem;">Browse All VRAM Guides →</a>
+    </div>
+    <div class="grid-2" style="margin:0;gap:12px;">
+      {related_vram_cards}
+    </div>
+  </div>
 </main>
 <script>
   const MODEL_NAME = {json.dumps(m['name'])};
@@ -1490,6 +1543,10 @@ def build_vram_page(m, config, updated_str):
   const FP16 = {m['vram_fp16']};
   const INT8 = {m['vram_int8']};
   const INT4 = {m['vram_int4']};
+  const GPU_NAME = {json.dumps(gpu['name'])};
+  const GPU_RATE = {gpu['hourly_usd']};
+  const RUNPOD_URL = {json.dumps(aff_runpod['url'])};
+  const VAST_URL = {json.dumps(aff_vast['url'])};
   function setGpuVram(val) {{
     const slider = document.getElementById('myVram');
     if (val > parseFloat(slider.max)) slider.max = val;
@@ -1501,13 +1558,27 @@ def build_vram_page(m, config, updated_str):
     document.getElementById('myVramLabel').textContent = v + ' GB VRAM';
     const box = document.getElementById('vramVerdict');
     if (v >= FP16) {{
+      box.style.background = 'rgba(16,185,129,0.12)';
+      box.style.borderColor = 'var(--accent-green)';
       box.innerHTML = '✅ <strong>Full Speed (FP16 / BF16):</strong> ' + v + ' GB VRAM can run this model class at full 16-bit precision (' + FP16 + ' GB needed) with generous KV-cache context headroom.';
     }} else if (v >= INT8) {{
-      box.innerHTML = '🟢 <strong>Near-Lossless 8-Bit (Q8_0 / FP8):</strong> ' + v + ' GB VRAM comfortably runs 8-bit quantization (' + INT8 + ' GB needed) or 4-bit quantization (' + INT4 + ' GB needed) with large context windows. For full unquantized FP16 (' + FP16 + ' GB), rent a Cloud GPU below.';
+      box.style.background = 'rgba(16,185,129,0.10)';
+      box.style.borderColor = 'var(--accent-green)';
+      box.innerHTML = '🟢 <strong>Near-Lossless 8-Bit (Q8_0 / FP8):</strong> ' + v + ' GB VRAM comfortably runs 8-bit quantization (' + INT8 + ' GB needed) or 4-bit quantization (' + INT4 + ' GB needed) with large context windows.'
+        + '<div style="margin-top:8px;font-size:0.86rem;"><a href="' + RUNPOD_URL + '" target="_blank" rel="nofollow sponsored" data-track-cta="vram_verdict_upgrade_runpod">Rent ' + GPU_NAME + ' ($' + GPU_RATE.toFixed(2) + '/hr) on RunPod for full FP16 / 128K context →</a></div>';
     }} else if (v >= INT4) {{
-      box.innerHTML = '⚡ <strong>Runs 4-Bit Quantized (Q4_K_M / AWQ):</strong> ' + v + ' GB VRAM can run this model class using 4-bit quantization (' + INT4 + ' GB needed). For 8-bit (' + INT8 + ' GB) or full FP16 (' + FP16 + ' GB), rent a Cloud GPU below.';
+      box.style.background = 'rgba(56,189,248,0.12)';
+      box.style.borderColor = 'var(--accent)';
+      box.innerHTML = '⚡ <strong>Runs 4-Bit Quantized (Q4_K_M / AWQ):</strong> ' + v + ' GB VRAM can run this model class using 4-bit quantization (' + INT4 + ' GB needed). For 8-bit (' + INT8 + ' GB) or full FP16 (' + FP16 + ' GB), cloud GPUs give full headroom.'
+        + '<div style="margin-top:8px;font-size:0.86rem;"><a href="' + RUNPOD_URL + '" target="_blank" rel="nofollow sponsored" data-track-cta="vram_verdict_upgrade_runpod">Rent ' + GPU_NAME + ' ($' + GPU_RATE.toFixed(2) + '/hr) on RunPod for full FP16 / 128K context →</a></div>';
     }} else {{
-      box.innerHTML = '❌ <strong>Not Enough Local VRAM:</strong> Even 4-bit quantization requires ~' + INT4 + ' GB VRAM (you selected ' + v + ' GB). Rent an RTX 4090, A100, or H100 on RunPod / Vast.ai for pennies per hour instead of buying expensive hardware.';
+      box.style.background = 'rgba(245,158,11,0.12)';
+      box.style.borderColor = 'var(--warn)';
+      box.innerHTML = '❌ <strong>Not Enough Local VRAM:</strong> Even 4-bit quantization requires ~' + INT4 + ' GB VRAM (you selected ' + v + ' GB). Rent a pre-configured Cloud GPU for pennies per hour instead of buying expensive hardware:'
+        + '<div style="margin-top:12px;display:flex;gap:10px;flex-wrap:wrap;">'
+        + '<a href="' + RUNPOD_URL + '" target="_blank" rel="nofollow sponsored" data-track-cta="vram_verdict_runpod" class="btn-cta">Rent ' + GPU_NAME + ' ($' + GPU_RATE.toFixed(2) + '/hr) on RunPod →</a>'
+        + '<a href="' + VAST_URL + '" target="_blank" rel="nofollow sponsored" data-track-cta="vram_verdict_vastai" class="btn-cta btn-green">Rent GPUs on Vast.ai (Save up to 70%) →</a>'
+        + '</div>';
     }}
   }}
   function copyVramLink(btn) {{
@@ -1538,8 +1609,8 @@ def build_vram_page(m, config, updated_str):
 def build_vram_hub_page(models, config, updated_str):
     base_url = config["base_url"].rstrip("/")
     canonical = f"{base_url}/vram-electricity-calculator.html"
-    title = "LLM VRAM Calculator & Local GPU Electricity vs Cloud Cost (2026)"
-    desc = "Calculate exact VRAM requirements (FP16, Q8, Q4) for any LLM including context window KV cache, and compare your home GPU electricity bill ($/kWh) against Cloud GPUs."
+    title = "LLM VRAM & GPU Power Calculator (2026): GGUF, ExLlamaV2, vLLM & Cloud Break-Even"
+    desc = "Check which open-weight LLMs fit your NVIDIA, AMD, or Apple Silicon GPU in FP16, Q8, Q6 & Q4 (GGUF, EXL2, AWQ, vLLM), estimate tok/s speed & home electricity ($/kWh) vs Cloud GPUs."
 
     aff_runpod = config["affiliates"]["runpod"]
     aff_vast = config["affiliates"]["vastai"]
@@ -1722,8 +1793,8 @@ def build_vram_hub_page(models, config, updated_str):
         <strong id="elecMonthly" class="price-big">$71.28/mo</strong>
       </div>
       <div style="margin-top:16px;display:flex;gap:12px;flex-wrap:wrap;">
-        <a href="{html.escape(aff_runpod['url'])}" target="_blank" rel="nofollow sponsored" class="btn-cta">{html.escape(aff_runpod['cta_text'])}</a>
-        <a href="{html.escape(aff_vast['url'])}" target="_blank" rel="nofollow sponsored" class="btn-cta btn-green">{html.escape(aff_vast['cta_text'])}</a>
+        <a href="{html.escape(aff_runpod['url'])}" target="_blank" rel="nofollow sponsored" data-track-cta="vram_hub_runpod" class="btn-cta">{html.escape(aff_runpod['cta_text'])}</a>
+        <a href="{html.escape(aff_vast['url'])}" target="_blank" rel="nofollow sponsored" data-track-cta="vram_hub_vastai" class="btn-cta btn-green">{html.escape(aff_vast['cta_text'])}</a>
       </div>
     </div>
   </div>
@@ -1737,6 +1808,7 @@ def build_vram_hub_page(models, config, updated_str):
 </main>
 <script>
   const CANONICAL_URL = {json.dumps(canonical)};
+  const RUNPOD_URL = {json.dumps(aff_runpod['url'])};
   const OPEN_MODELS_DATA = {open_models_json};
   const HW_PRESETS = [
     {{ id: 'rtx3060', name: 'NVIDIA RTX 3060 (12GB)', vramGb: 12, usableGb: 11.5, bwGbps: 360, note: '11.5 GB usable · 360 GB/s' }},
@@ -1901,7 +1973,7 @@ def build_vram_hub_page(models, config, updated_str):
       const cmdEsc = escHtml(item.m.ollama);
       const cmdCell = item.fits
         ? `<div style="display:flex;align-items:center;gap:6px;"><code style="font-size:0.78rem;color:#a5f3fc;">${{cmdEsc}}</code><button type="button" class="btn-ghost cmd-copy" data-cmd="${{cmdEsc}}" onclick="copyCmd(this)">Copy</button></div>`
-        : `<a href="gpu-cloud-pricing.html" style="font-size:0.82rem;">Rent Cloud GPU →</a>`;
+        : `<a href="${{RUNPOD_URL}}" target="_blank" rel="nofollow sponsored" data-track-cta="hw_picker_runpod" style="font-size:0.82rem;">Deploy GPU →</a> · <a href="gpu-cloud-pricing.html" style="font-size:0.82rem;color:var(--muted);">Rates</a>`;
       return `<tr>
         <td><a href="vram/${{escHtml(item.m.slug)}}-vram-requirements.html"><strong>${{escHtml(item.m.name)}}</strong></a></td>
         <td>${{item.m.paramsB}}B</td>
@@ -2189,8 +2261,8 @@ def build_comparison_page(m1, m2, config, updated_str):
 def build_gpu_page(config, updated_str):
     base_url = config["base_url"].rstrip("/")
     canonical = f"{base_url}/gpu-cloud-pricing.html"
-    title = "Cloud GPU Price Comparison (2026): H200, H100, A100, RTX 5090 & 4090 Rates"
-    desc = "Compare hourly Cloud GPU rental prices across RunPod and Vast.ai (RTX 4090, RTX 5090, L40S, A100, H100, H200), estimate cluster budgets, spot savings, and hardware payback."
+    title = "Cloud GPU Pricing (2026): H100 $2.69/hr, A100 $1.39/hr, RTX 4090 $0.39/hr & Sharding Calculator"
+    desc = "Live 2026 Cloud GPU hourly pricing across RunPod & Vast.ai (RTX 4090 $0.39/hr, RTX 5090 $0.69/hr, A100 $1.39/hr, H100 $2.69/hr, H200 $3.49/hr). Calculate multi-GPU model sharding, spot savings & $/1M token cost."
 
     aff_runpod = config["affiliates"]["runpod"]
     aff_vast = config["affiliates"]["vastai"]
@@ -2205,6 +2277,14 @@ def build_gpu_page(config, updated_str):
                 "acceptedAnswer": {
                     "@type": "Answer",
                     "text": "On-demand Cloud GPU rental rates start around $0.39/hr for an NVIDIA RTX 4090 (24GB VRAM) on Vast.ai, $0.69/hr for an RTX 5090 (32GB), $1.39/hr for an NVIDIA A100 (80GB) on RunPod, $2.69/hr for an H100 SXM (80GB), and $3.49/hr for an H200 SXM (141GB)."
+                }
+            },
+            {
+                "@type": "Question",
+                "name": "How much does multi-GPU model sharding (tensor parallelism) cost for 70B to 671B LLMs?",
+                "acceptedAnswer": {
+                    "@type": "Answer",
+                    "text": "Running tensor-parallel model sharding with vLLM (--tensor-parallel-size) typically costs $1.39/hr to $2.69/hr on 1x A100/H100 (80GB) for 70B Q4 models, $5.38/hr on 2x H100 (160GB) for 109B to 235B models, and $21.52/hr on 8x H100 (640GB) for 400B to 671B MoE models like DeepSeek V3/R1."
                 }
             }
         ]
@@ -2434,8 +2514,8 @@ def build_gpu_page(config, updated_str):
 def build_benchmarks_page(models, config, updated_str):
     base_url = config["base_url"].rstrip("/")
     canonical = f"{base_url}/benchmarks.html"
-    title = "2026 LLM API Cost, Cloud GPU Break-Even & VRAM Scaling Benchmarks"
-    desc = "Live 2026 benchmark reports: LLM API vs. Cloud GPU break-even volume, KV-cache VRAM scaling (8K–128K context), and cheapest models ranked by daily token volume."
+    title = "2026 LLM Serving & API Cost Benchmarks: vLLM, ExLlamaV2, Ollama & Cloud GPU Break-Even"
+    desc = "Live 2026 LLM serving benchmarks across 440+ models: API vs dedicated Cloud GPU break-even, vLLM / ExLlamaV2 / Ollama KV-cache VRAM scaling (8K-128K), and cheapest APIs ranked."
 
     primary = [m for m in models if not m["is_secondary"]]
     a100_mo = round(config["gpu_tiers"][1]["hourly_usd"] * 24 * 30, 2)
@@ -2960,8 +3040,8 @@ def build_index_page(models, comparisons, config, updated_str, total_pages):
       <p style="color:var(--muted);">Deploy dedicated RTX 4090, A100, and H100 GPUs from $0.20/hr with instant PyTorch, vLLM, and Ollama templates.</p>
     </div>
     <div style="display:flex;gap:12px;flex-wrap:wrap;">
-      <a href="{html.escape(aff_main['url'])}" target="_blank" rel="nofollow sponsored" class="btn-cta">{html.escape(aff_main['cta_text'])}</a>
-      <a href="{html.escape(aff_sec['url'])}" target="_blank" rel="nofollow sponsored" class="btn-cta btn-green">{html.escape(aff_sec['cta_text'])}</a>
+      <a href="{html.escape(aff_main['url'])}" target="_blank" rel="nofollow sponsored" data-track-cta="index_banner_runpod" class="btn-cta">{html.escape(aff_main['cta_text'])}</a>
+      <a href="{html.escape(aff_sec['url'])}" target="_blank" rel="nofollow sponsored" data-track-cta="index_banner_vastai" class="btn-cta btn-green">{html.escape(aff_sec['cta_text'])}</a>
     </div>
   </div>
   {render_cli_card(config)}
@@ -3187,7 +3267,7 @@ def build_index_page(models, comparisons, config, updated_str, total_pages):
       savEl.textContent = fmtMoney(savingsUsd) + '/mo';
       annEl.textContent = `${{savingsPct}}% saved · ${{fmtMoney(savingsUsd * 12)}}/yr`;
       if (isGpuBudget && sharePct > 0) {{
-        verdictEl.innerHTML = `💡 Routing ${{sharePct}}% of traffic to a dedicated RTX 4090 saves <strong>${{fmtMoney(savingsUsd)}}/mo</strong> vs. 100% ${{fModel.name}}. <a href="${{RUNPOD_URL}}" target="_blank" rel="nofollow sponsored">Deploy GPU pod on RunPod →</a>`;
+        verdictEl.innerHTML = `💡 Routing ${{sharePct}}% of traffic to a dedicated RTX 4090 saves <strong>${{fmtMoney(savingsUsd)}}/mo</strong> vs. 100% ${{fModel.name}}. <a href="${{RUNPOD_URL}}" target="_blank" rel="nofollow sponsored" data-track-cta="router_runpod">Deploy GPU pod on RunPod →</a>`;
       }} else {{
         verdictEl.innerHTML = `💡 Smart routing cuts your ${{fModel.name}} bill by <strong>${{savingsPct}}%</strong> (${{fmtMoney(savingsUsd * 12)}}/yr saved).`;
       }}
@@ -3324,6 +3404,78 @@ def build_index_page(models, comparisons, config, updated_str, total_pages):
     page += shared_footer(config, updated_str, prefix="")
     return page
 
+def build_directory_page(models, comparisons, config, updated_str):
+    base_url = config["base_url"].rstrip("/")
+    canonical = f"{base_url}/directory.html"
+    title = "Complete AI Model Cost, VRAM & Comparison Directory (2026)"
+    desc = f"Browse all {len(models)} live LLM API cost calculators, {len(models)} VRAM hardware guides, and {len(comparisons)} head-to-head model pricing comparisons."
+
+    vram_items = "\n".join(
+        f'<li data-q="{html.escape((m["name"] + " " + m["provider"] + " " + m["id"]).lower())}"><a href="vram/{m["slug"]}-vram-requirements.html">{html.escape(m["name"])}</a> <small style="color:var(--muted)">(~{m["params_b"]:g}B · {m["vram_int4"]} GB Q4{" · Open" if m["is_open_weight"] else ""})</small></li>'
+        for m in models
+    )
+    model_items = "\n".join(
+        f'<li data-q="{html.escape((m["name"] + " " + m["provider"] + " " + m["id"]).lower())}"><a href="models/{m["slug"]}.html">{html.escape(m["name"])}</a> <small style="color:var(--muted)">({format_price(m["input_1m"])}/{format_price(m["output_1m"])} per 1M)</small></li>'
+        for m in models
+    )
+    comp_items = "\n".join(
+        f'<li data-q="{html.escape((m1["name"] + " " + m2["name"]).lower())}"><a href="compare/{c_slug}.html">{html.escape(m1["name"])} vs {html.escape(m2["name"])}</a></li>'
+        for c_slug, m1, m2 in comparisons
+    )
+
+    page = shared_head(title, desc, canonical, config)
+    page += shared_nav(prefix="", config=config)
+    page += f"""
+<main class="container">
+  <section class="hero">
+    <span class="badge">Complete HTML Site Directory · {len(models)*2 + len(comparisons) + 5:,} Pages</span>
+    <h1>Complete AI Model Cost, VRAM &amp; Comparison Directory</h1>
+    <p>Direct links to every TokenBench calculator, VRAM guide, and head-to-head pricing comparison so you (and search engines) can reach any page in two clicks.</p>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:14px;">
+      <a href="#vram-guides" class="filter-pill active">VRAM Guides ({len(models)})</a>
+      <a href="#model-calculators" class="filter-pill">API Cost Calculators ({len(models)})</a>
+      <a href="#comparisons" class="filter-pill">Model Comparisons ({len(comparisons)})</a>
+    </div>
+  </section>
+
+  <div class="card" style="margin-bottom:24px;">
+    <input type="text" id="dirSearch" placeholder="Filter directory (e.g. gpt-6, llama, qwen, deepseek, claude, mistral)..." oninput="filterDir()" />
+  </div>
+
+  <div class="card" id="vram-guides" style="margin-bottom:24px;">
+    <h2>All LLM VRAM &amp; Self-Hosting Guides ({len(models)})</h2>
+    <ul class="dir-list" style="list-style:none;display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:8px 18px;font-size:0.88rem;margin-top:12px;">
+      {vram_items}
+    </ul>
+  </div>
+
+  <div class="card" id="model-calculators" style="margin-bottom:24px;">
+    <h2>All LLM API Cost Calculators ({len(models)})</h2>
+    <ul class="dir-list" style="list-style:none;display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:8px 18px;font-size:0.88rem;margin-top:12px;">
+      {model_items}
+    </ul>
+  </div>
+
+  <div class="card" id="comparisons">
+    <h2>All Head-to-Head Model Comparisons ({len(comparisons)})</h2>
+    <ul class="dir-list" style="list-style:none;display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:8px 18px;font-size:0.86rem;margin-top:12px;">
+      {comp_items}
+    </ul>
+  </div>
+</main>
+<script>
+  function filterDir() {{
+    const q = (document.getElementById('dirSearch').value || '').toLowerCase().trim();
+    document.querySelectorAll('.dir-list li').forEach(li => {{
+      const txt = li.getAttribute('data-q') || '';
+      li.style.display = (!q || txt.includes(q)) ? '' : 'none';
+    }});
+  }}
+</script>
+"""
+    page += shared_footer(config, updated_str, prefix="")
+    return page
+
 def build_brand_assets(dist_dir):
     favicon_svg = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
   <rect width="64" height="64" rx="14" fill="#0b0f19"/>
@@ -3400,7 +3552,9 @@ def main():
     if os.path.exists(cli_src):
         shutil.copyfile(cli_src, os.path.join(DIST_DIR, "tokenbench.py"))
 
-    urls = []
+    model_urls = []
+    vram_urls = []
+    compare_urls = []
     base_url = config["base_url"].rstrip("/")
 
     # 1. Build individual model calculator pages
@@ -3409,16 +3563,16 @@ def main():
         out_path = os.path.join(DIST_DIR, "models", f"{m['slug']}.html")
         with open(out_path, "w", encoding="utf-8") as f:
             f.write(html_out)
-        urls.append(f"{base_url}/models/{m['slug']}.html")
+        model_urls.append(f"{base_url}/models/{m['slug']}.html")
 
     # 2. Build VRAM calculator pages for all models so every model's VRAM link works
     max_vram = max(len(models), int(config.get("max_vram_pages", 450)))
     for m in models[:max_vram]:
-        v_slug, v_html = build_vram_page(m, config, updated_str)
+        v_slug, v_html = build_vram_page(m, models, config, updated_str)
         v_path = os.path.join(DIST_DIR, "vram", f"{v_slug}.html")
         with open(v_path, "w", encoding="utf-8") as f:
             f.write(v_html)
-        urls.append(f"{base_url}/vram/{v_slug}.html")
+        vram_urls.append(f"{base_url}/vram/{v_slug}.html")
 
     # 3. Build comparison pages for top primary models (diverse across OpenAI, Anthropic, Google, DeepSeek, Llama, Qwen, Mistral, xAI)
     max_comp = int(config.get("max_comparison_pages", 650))
@@ -3434,7 +3588,7 @@ def main():
             with open(c_path, "w", encoding="utf-8") as f:
                 f.write(c_html)
             comparisons.append((c_slug, m1, m2))
-            urls.append(f"{base_url}/compare/{c_slug}.html")
+            compare_urls.append(f"{base_url}/compare/{c_slug}.html")
         if len(comparisons) >= max_comp:
             break
 
@@ -3442,42 +3596,77 @@ def main():
     vram_hub_html = build_vram_hub_page(models, config, updated_str)
     with open(os.path.join(DIST_DIR, "vram-electricity-calculator.html"), "w", encoding="utf-8") as f:
         f.write(vram_hub_html)
-    urls.insert(0, f"{base_url}/vram-electricity-calculator.html")
 
     # 5. Build Cloud GPU comparison page
     gpu_html = build_gpu_page(config, updated_str)
     with open(os.path.join(DIST_DIR, "gpu-cloud-pricing.html"), "w", encoding="utf-8") as f:
         f.write(gpu_html)
-    urls.insert(0, f"{base_url}/gpu-cloud-pricing.html")
 
     # 5.5. Build Benchmarks & Editorial Guides Page + External Markdown Articles
     benchmarks_html = build_benchmarks_page(models, config, updated_str)
     with open(os.path.join(DIST_DIR, "benchmarks.html"), "w", encoding="utf-8") as f:
         f.write(benchmarks_html)
-    urls.insert(0, f"{base_url}/benchmarks.html")
     build_external_articles(models, config, updated_str)
 
+    # 5.6. Build Complete HTML Directory Page (eliminates orphan pages)
+    directory_html = build_directory_page(models, comparisons, config, updated_str)
+    with open(os.path.join(DIST_DIR, "directory.html"), "w", encoding="utf-8") as f:
+        f.write(directory_html)
+
+    core_urls = [
+        f"{base_url}/",
+        f"{base_url}/vram-electricity-calculator.html",
+        f"{base_url}/gpu-cloud-pricing.html",
+        f"{base_url}/benchmarks.html",
+        f"{base_url}/directory.html",
+    ]
+    urls = core_urls + model_urls + vram_urls + compare_urls
+
     # 6. Build Main Index Hub
-    index_html = build_index_page(models, comparisons, config, updated_str, len(urls) + 1)
+    index_html = build_index_page(models, comparisons, config, updated_str, len(urls))
     with open(os.path.join(DIST_DIR, "index.html"), "w", encoding="utf-8") as f:
         f.write(index_html)
-    urls.insert(0, f"{base_url}/")
 
-    # 7. Build sitemap.xml & robots.txt & .nojekyll & IndexNow key file
+    # 7. Build sitemap.xml + split child sitemaps + sitemap-index.xml + robots.txt + .nojekyll + IndexNow key file
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    sitemap_entries = "\n".join(
-        f"  <url><loc>{html.escape(u)}</loc><lastmod>{today}</lastmod><changefreq>daily</changefreq></url>"
-        for u in urls
-    )
-    sitemap_xml = f"""<?xml version="1.0" encoding="UTF-8"?>
+
+    def write_urlset(filename, url_list):
+        entries = "\n".join(
+            f"  <url><loc>{html.escape(u)}</loc><lastmod>{today}</lastmod><changefreq>daily</changefreq></url>"
+            for u in url_list
+        )
+        xml_doc = f"""<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-{sitemap_entries}
+{entries}
 </urlset>
 """
-    with open(os.path.join(DIST_DIR, "sitemap.xml"), "w", encoding="utf-8") as f:
-        f.write(sitemap_xml)
+        with open(os.path.join(DIST_DIR, filename), "w", encoding="utf-8") as f:
+            f.write(xml_doc)
 
-    robots_txt = f"User-agent: *\nAllow: /\nSitemap: {base_url}/sitemap.xml\n"
+    write_urlset("sitemap.xml", urls)
+    write_urlset("sitemap-core.xml", core_urls)
+    write_urlset("sitemap-vram.xml", vram_urls)
+    write_urlset("sitemap-models.xml", model_urls)
+    write_urlset("sitemap-compare.xml", compare_urls)
+
+    child_maps = ["sitemap-core.xml", "sitemap-vram.xml", "sitemap-models.xml", "sitemap-compare.xml"]
+    index_entries = "\n".join(
+        f"  <sitemap><loc>{html.escape(base_url + '/' + sm)}</loc><lastmod>{today}</lastmod></sitemap>"
+        for sm in child_maps
+    )
+    sitemap_index_xml = f"""<?xml version="1.0" encoding="UTF-8"?>
+<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+{index_entries}
+</sitemapindex>
+"""
+    with open(os.path.join(DIST_DIR, "sitemap-index.xml"), "w", encoding="utf-8") as f:
+        f.write(sitemap_index_xml)
+
+    robots_txt = (
+        f"User-agent: *\nAllow: /\n"
+        f"Sitemap: {base_url}/sitemap-index.xml\n"
+        f"Sitemap: {base_url}/sitemap.xml\n"
+    )
     with open(os.path.join(DIST_DIR, "robots.txt"), "w", encoding="utf-8") as f:
         f.write(robots_txt)
 
