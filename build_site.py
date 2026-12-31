@@ -2258,11 +2258,11 @@ def build_comparison_page(m1, m2, config, updated_str):
     page += shared_footer(config, updated_str, prefix="../")
     return comp_slug, page
 
-def build_gpu_page(config, updated_str):
+def build_gpu_page(models, config, updated_str):
     base_url = config["base_url"].rstrip("/")
     canonical = f"{base_url}/gpu-cloud-pricing.html"
     title = "Cloud GPU Pricing (2026): H100 $2.69/hr, A100 $1.39/hr, RTX 4090 $0.39/hr & Sharding Calculator"
-    desc = "Live 2026 Cloud GPU hourly pricing across RunPod & Vast.ai (RTX 4090 $0.39/hr, RTX 5090 $0.69/hr, A100 $1.39/hr, H100 $2.69/hr, H200 $3.49/hr). Calculate multi-GPU model sharding, spot savings & $/1M token cost."
+    desc = "Live 2026 Cloud GPU hourly pricing across RunPod & Vast.ai (RTX 4090 $0.39/hr, RTX 5090 $0.69/hr, A100 $1.39/hr, H100 $2.69/hr, H200 $3.49/hr). Compare pay-per-token open-weight APIs vs dedicated pods, model sharding & buy payback."
 
     aff_runpod = config["affiliates"]["runpod"]
     aff_vast = config["affiliates"]["vastai"]
@@ -2304,6 +2304,62 @@ def build_gpu_page(config, updated_str):
     gpu_select_opts = "".join(
         f'<option value="{i}">{html.escape(g["name"])} (${g["hourly_usd"]:.2f}/hr · {g["vram_gb"]} GB)</option>'
         for i, g in enumerate(gpu_catalog)
+    )
+
+    # Curate up to 30 diverse live open-weight models with paid API output rates for 3-way comparison
+    open_api_pool = [m for m in models if m["is_open_weight"] and not m["is_secondary"] and m["output_1m"] > 0]
+    size_buckets = [
+        (0, 16),       # ~8B class
+        (16, 45),      # ~24B-32B class (RTX 4090 / 5090)
+        (45, 95),      # ~70B class (L40S / A100 / H100)
+        (95, 280),     # ~109B-235B class (H200 / 2x H100)
+        (280, 10000),  # ~400B-671B+ MoE class (8x H100)
+    ]
+    api_open_models = []
+    seen_api_slugs = set()
+    for lo, hi in size_buckets:
+        in_bucket = [m for m in open_api_pool if lo <= m["params_b"] < hi]
+        seen_provs = set()
+        picked = 0
+        for m in in_bucket:
+            if picked >= 6:
+                break
+            if m["raw_provider"] in seen_provs:
+                continue
+            api_open_models.append(m)
+            seen_api_slugs.add(m["slug"])
+            seen_provs.add(m["raw_provider"])
+            picked += 1
+        if picked < 6:
+            for m in in_bucket:
+                if picked >= 6:
+                    break
+                if m["slug"] in seen_api_slugs:
+                    continue
+                api_open_models.append(m)
+                seen_api_slugs.add(m["slug"])
+                picked += 1
+    if len(api_open_models) < 12:
+        for m in open_api_pool:
+            if len(api_open_models) >= 30:
+                break
+            if m["slug"] not in seen_api_slugs:
+                api_open_models.append(m)
+                seen_api_slugs.add(m["slug"])
+    api_open_models = api_open_models[:30]
+    api_open_models_json = json.dumps([
+        {
+            "name": m["name"],
+            "slug": m["slug"],
+            "paramsB": m["params_b"],
+            "in1m": m["input_1m"],
+            "out1m": m["output_1m"],
+        }
+        for m in api_open_models
+    ])
+    api_model_opts = "".join(
+        f'<option value="{i}">{html.escape(m["name"])} (~{m["params_b"]:g}B · {format_price(m["input_1m"])}/{format_price(m["output_1m"])} per 1M)</option>'
+        for i, m in enumerate(api_open_models)
     )
 
     rows = ""
@@ -2348,8 +2404,8 @@ def build_gpu_page(config, updated_str):
   <div class="card" id="gpuRentalCalc" style="margin-bottom:24px;border-color:rgba(56,189,248,0.45);">
     <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px;">
       <div>
-        <span class="badge badge-green" style="margin-bottom:4px;">Interactive Cloud GPU Rental Budget &amp; Spot vs. Buy</span>
-        <h2 style="margin-bottom:2px;">Estimate Cluster Spend &amp; Effective Token Cost</h2>
+        <span class="badge badge-green" style="margin-bottom:4px;">3-Way: Pay-Per-Token API vs. Cloud GPU Pod vs. Buy</span>
+        <h2 style="margin-bottom:2px;">Estimate Cluster Spend, Effective Token Cost &amp; Hosted API Crossover</h2>
       </div>
       <label style="display:inline-flex;align-items:center;gap:7px;font-size:0.86rem;font-weight:600;cursor:pointer;color:var(--text);">
         <input type="checkbox" id="gpuSpotToggle" onchange="calcGpuBudget()" style="width:auto;accent-color:var(--accent-green);cursor:pointer;" />
@@ -2359,7 +2415,7 @@ def build_gpu_page(config, updated_str):
     <div class="grid-2" style="margin:12px 0 6px;">
       <div>
         <label style="display:block;font-size:0.85rem;font-weight:600;color:var(--muted);margin-bottom:6px;">Select Cloud GPU Tier</label>
-        <select id="gpuCalcSelect" onchange="calcGpuBudget()">
+        <select id="gpuCalcSelect" onchange="onGpuTierChange()">
           {gpu_select_opts}
         </select>
       </div>
@@ -2375,24 +2431,49 @@ def build_gpu_page(config, updated_str):
         <label><span>Active Days per Month</span> <span id="gpuDaysVal" style="color:var(--accent)">30 days/mo</span></label>
         <input type="range" id="gpuDaysSlider" min="1" max="30" step="1" value="30" oninput="calcGpuBudget()" />
       </div>
+      <div class="slider-group" style="margin-bottom:4px;">
+        <label><span>Active Duty Cycle (Non-Idle %)</span> <span id="gpuDutyVal" style="color:var(--accent-green)">25% active (75% idle)</span></label>
+        <input type="range" id="gpuDutySlider" min="5" max="100" step="5" value="25" oninput="calcGpuBudget()" />
+      </div>
+      <div>
+        <label style="display:block;font-size:0.85rem;font-weight:600;color:var(--muted);margin-bottom:6px;">vLLM Batch Concurrency</label>
+        <select id="gpuBatchSelect" onchange="calcGpuBudget()">
+          <option value="1" selected>1× Single-user interactive (1.0× tok/s)</option>
+          <option value="4">4× Light vLLM batching (~2.8× tok/s)</option>
+          <option value="8">8× Batched vLLM server (~4.8× tok/s)</option>
+          <option value="16">16× High-concurrency vLLM (~7.5× tok/s)</option>
+        </select>
+      </div>
     </div>
-    <div class="grid-3" style="margin:14px 0 12px;">
+    <div style="margin:6px 0 10px;">
+      <label style="display:block;font-size:0.85rem;font-weight:600;color:var(--muted);margin-bottom:6px;">Compare vs. Hosted Open-Weight API (Per-Token, 3:1 Input:Output Ratio)</label>
+      <select id="gpuApiModelSelect" onchange="onApiModelManualChange()">
+        {api_model_opts}
+      </select>
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:14px;margin:14px 0 12px;">
       <div style="padding:14px;border-radius:10px;background:#0b0f19;border:1px solid var(--border);">
         <div style="font-size:0.8rem;color:var(--muted);margin-bottom:4px;">Cluster Capacity</div>
-        <strong id="gpuCalcCap" style="font-size:1.35rem;color:#fff;">24 GB VRAM</strong>
+        <strong id="gpuCalcCap" style="font-size:1.3rem;color:#fff;">24 GB VRAM</strong>
         <div id="gpuCalcSpeed" style="font-size:0.8rem;color:var(--muted);margin-top:4px;">—</div>
       </div>
       <div style="padding:14px;border-radius:10px;background:#0b0f19;border:1px solid var(--border);">
-        <div style="font-size:0.8rem;color:var(--muted);margin-bottom:4px;">Estimated Rental Budget</div>
-        <strong id="gpuCalcMonthly" style="font-size:1.35rem;color:var(--accent-green);">$280.80/mo</strong>
+        <div style="font-size:0.8rem;color:var(--muted);margin-bottom:4px;">Option 1: Pay-Per-Token API</div>
+        <strong id="gpuCalcApiMonthly" style="font-size:1.3rem;color:var(--accent);">$0.00/mo</strong>
+        <div id="gpuCalcApiBreakdown" style="font-size:0.8rem;color:var(--muted);margin-top:4px;">—</div>
+      </div>
+      <div style="padding:14px;border-radius:10px;background:#0b0f19;border:1px solid var(--border);">
+        <div style="font-size:0.8rem;color:var(--muted);margin-bottom:4px;">Option 2: Cloud GPU Pod</div>
+        <strong id="gpuCalcMonthly" style="font-size:1.3rem;color:var(--accent-green);">$280.80/mo</strong>
         <div id="gpuCalcBreakdown" style="font-size:0.8rem;color:var(--muted);margin-top:4px;">—</div>
       </div>
       <div style="padding:14px;border-radius:10px;background:#0b0f19;border:1px solid var(--border);">
-        <div style="font-size:0.8rem;color:var(--muted);margin-bottom:4px;">Est. Cost / 1M Output &amp; Buy Payback</div>
-        <strong id="gpuCalcPer1M" style="font-size:1.35rem;color:var(--accent);">$0.00 / 1M</strong>
+        <div style="font-size:0.8rem;color:var(--muted);margin-bottom:4px;">Pod $/1M Output &amp; Buy Payback</div>
+        <strong id="gpuCalcPer1M" style="font-size:1.3rem;color:#fff;">$0.00 / 1M</strong>
         <div id="gpuCalcPayback" style="font-size:0.8rem;color:var(--muted);margin-top:4px;">—</div>
       </div>
     </div>
+    <div id="gpuThreeWayVerdict" style="margin:0 0 14px;padding:14px;border-radius:10px;background:rgba(56,189,248,0.1);border:1px solid var(--accent);font-size:0.9rem;line-height:1.5;"></div>
     <div style="display:flex;gap:12px;flex-wrap:wrap;">
       <a href="{html.escape(aff_runpod['url'])}" target="_blank" rel="nofollow sponsored" data-track-cta="gpu_calc_runpod" class="btn-cta">{html.escape(aff_runpod['cta_text'])}</a>
       <a href="{html.escape(aff_vast['url'])}" target="_blank" rel="nofollow sponsored" data-track-cta="gpu_calc_vastai" class="btn-cta btn-green">{html.escape(aff_vast['cta_text'])}</a>
@@ -2445,8 +2526,47 @@ def build_gpu_page(config, updated_str):
 </main>
 <script>
   const GPU_CATALOG = {gpu_catalog_json};
+  const API_OPEN_MODELS = {api_open_models_json};
+  const BATCH_MULTS = {{ '1': 1.0, '4': 2.8, '8': 4.8, '16': 7.5 }};
+  let userPickedApiModel = false;
   let gpuSortCol = '';
   let gpuSortAsc = true;
+
+  function escGpuHtml(s) {{
+    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }}
+
+  function autoSelectApiModelForVram(totalVram) {{
+    const apiSel = document.getElementById('gpuApiModelSelect');
+    if (!apiSel || !API_OPEN_MODELS.length) return;
+    let targetB = 30;
+    if (totalVram >= 400) targetB = 500;
+    else if (totalVram >= 120) targetB = 150;
+    else if (totalVram >= 48) targetB = 70;
+    else targetB = 30;
+    let bestIdx = 0;
+    let bestDist = Infinity;
+    API_OPEN_MODELS.forEach((m, i) => {{
+      const d = Math.abs((m.paramsB || 30) - targetB);
+      if (d < bestDist) {{ bestDist = d; bestIdx = i; }}
+    }});
+    apiSel.value = String(bestIdx);
+  }}
+
+  function onGpuTierChange() {{
+    if (!userPickedApiModel) {{
+      const idx = parseInt((document.getElementById('gpuCalcSelect') || {{ value: '0' }}).value, 10) || 0;
+      const g = GPU_CATALOG[idx] || GPU_CATALOG[0];
+      const count = parseFloat((document.getElementById('gpuCountSlider') || {{ value: '1' }}).value) || 1;
+      autoSelectApiModelForVram(g.vram_gb * count);
+    }}
+    calcGpuBudget();
+  }}
+
+  function onApiModelManualChange() {{
+    userPickedApiModel = true;
+    calcGpuBudget();
+  }}
 
   function calcGpuBudget() {{
     const idx = parseInt((document.getElementById('gpuCalcSelect') || {{ value: '0' }}).value, 10) || 0;
@@ -2454,11 +2574,16 @@ def build_gpu_page(config, updated_str):
     const count = parseFloat(document.getElementById('gpuCountSlider').value) || 1;
     const hrs = parseFloat(document.getElementById('gpuHrsSlider').value) || 24;
     const days = parseFloat(document.getElementById('gpuDaysSlider').value) || 30;
+    const dutyPct = parseFloat((document.getElementById('gpuDutySlider') || {{ value: '25' }}).value) || 25;
+    const batchKey = String((document.getElementById('gpuBatchSelect') || {{ value: '1' }}).value || '1');
+    const batchMult = BATCH_MULTS[batchKey] || 1.0;
     const spotOn = document.getElementById('gpuSpotToggle').checked;
 
     document.getElementById('gpuCountVal').textContent = count + '×';
     document.getElementById('gpuHrsVal').textContent = hrs + ' hrs/day';
     document.getElementById('gpuDaysVal').textContent = days + ' days/mo';
+    const dutyEl = document.getElementById('gpuDutyVal');
+    if (dutyEl) dutyEl.textContent = `${{dutyPct}}% active (${{100 - dutyPct}}% idle)`;
 
     const rateMultiplier = spotOn ? 0.65 : 1.0;
     const effHourly = g.hourly_usd * count * rateMultiplier;
@@ -2466,21 +2591,54 @@ def build_gpu_page(config, updated_str):
     const monthlyCost = dailyCost * days;
 
     const totalVram = g.vram_gb * count;
-    const estTokSec = Math.round(g.throughput_tok_sec * Math.pow(count, 0.72));
+    const effTokSec = Math.round(g.throughput_tok_sec * Math.pow(count, 0.72) * batchMult);
     const totalBw = g.bw_gbps * count;
 
     document.getElementById('gpuCalcCap').textContent = totalVram.toLocaleString() + ' GB VRAM';
-    document.getElementById('gpuCalcSpeed').textContent = `${{totalBw.toLocaleString()}} GB/s · ~${{estTokSec.toLocaleString()}} tok/s est.`;
+    document.getElementById('gpuCalcSpeed').textContent = `${{totalBw.toLocaleString()}} GB/s · ~${{effTokSec.toLocaleString()}} tok/s (${{batchKey}}× batch)`;
 
     document.getElementById('gpuCalcMonthly').textContent = '$' + monthlyCost.toLocaleString(undefined, {{minimumFractionDigits: 2, maximumFractionDigits: 2}}) + '/mo';
     document.getElementById('gpuCalcBreakdown').textContent = `$${{effHourly.toFixed(2)}}/hr (${{spotOn ? 'Spot -35%' : 'On-demand'}}) · $${{dailyCost.toFixed(2)}}/day`;
 
-    const tokPerHour = estTokSec * 3600 * 0.7;
-    const per1m = tokPerHour > 0 ? (effHourly / (tokPerHour / 1e6)) : 0;
+    const activeSecs = hrs * days * 3600 * (dutyPct / 100);
+    const outM = (effTokSec * activeSecs) / 1e6;
+    const inM = outM * 3.0;
+    const per1m = outM > 0 ? (monthlyCost / outM) : 0;
     const capex = (g.approx_buy_usd || 2000) * count;
     const paybackMonths = monthlyCost > 0 ? (capex / monthlyCost) : 0;
-    document.getElementById('gpuCalcPer1M').textContent = '$' + per1m.toFixed(2) + ' / 1M tok';
+    document.getElementById('gpuCalcPer1M').textContent = outM > 0 ? ('$' + per1m.toFixed(2) + ' / 1M') : 'N/A';
     document.getElementById('gpuCalcPayback').textContent = `Buy CapEx ~$${{capex.toLocaleString()}} ≈ ${{paybackMonths.toFixed(1)}} mo rent`;
+
+    const apiSel = document.getElementById('gpuApiModelSelect');
+    const apiIdx = apiSel ? (parseInt(apiSel.value, 10) || 0) : 0;
+    const apiModel = API_OPEN_MODELS[apiIdx] || API_OPEN_MODELS[0];
+    const apiMoEl = document.getElementById('gpuCalcApiMonthly');
+    const apiBrEl = document.getElementById('gpuCalcApiBreakdown');
+    const verdictEl = document.getElementById('gpuThreeWayVerdict');
+
+    if (apiModel && apiMoEl && apiBrEl && verdictEl) {{
+      const apiMonthlyUsd = (inM * apiModel.in1m) + (outM * apiModel.out1m);
+      const apiFmt = '$' + apiMonthlyUsd.toLocaleString(undefined, {{minimumFractionDigits: 2, maximumFractionDigits: 2}}) + '/mo';
+      const podFmt = '$' + monthlyCost.toLocaleString(undefined, {{minimumFractionDigits: 2, maximumFractionDigits: 2}}) + '/mo';
+      const diffUsd = Math.abs(monthlyCost - apiMonthlyUsd);
+      const diffFmt = '$' + diffUsd.toLocaleString(undefined, {{minimumFractionDigits: 2, maximumFractionDigits: 2}}) + '/mo';
+
+      apiMoEl.textContent = apiFmt;
+      apiBrEl.textContent = `${{outM.toFixed(1)}}M out + ${{inM.toFixed(1)}}M in ($0 idle)`;
+
+      const modelLink = `<a href="models/${{escGpuHtml(apiModel.slug)}}.html"><strong>${{escGpuHtml(apiModel.name)}}</strong></a>`;
+      const summaryLine = `<div style="margin-top:6px;font-size:0.83rem;color:var(--muted);">3-Way Summary: <strong>API</strong> ${{apiFmt}} (${{outM.toFixed(1)}}M out + ${{inM.toFixed(1)}}M in on ${{modelLink}}) · <strong>Cloud Pod</strong> ${{podFmt}} ($${{per1m.toFixed(2)}}/1M out) · <strong>Buy</strong> ~$${{capex.toLocaleString()}} upfront (~${{paybackMonths.toFixed(1)}} mo payback).</div>`;
+
+      if (apiMonthlyUsd < monthlyCost) {{
+        verdictEl.style.background = 'rgba(56,189,248,0.12)';
+        verdictEl.style.borderColor = 'var(--accent)';
+        verdictEl.innerHTML = `💡 <strong>Pay-Per-Token API Wins (saves ${{diffFmt}}):</strong> At <strong>${{dutyPct}}% duty cycle</strong> and <strong>${{batchKey}}× batch concurrency</strong>, a hosted endpoint for ${{modelLink}} beats renting a dedicated pod because idle minutes cost $0. Raise duty cycle or vLLM batch concurrency to see when the pod crosses over.${{summaryLine}}`;
+      }} else {{
+        verdictEl.style.background = 'rgba(16,185,129,0.12)';
+        verdictEl.style.borderColor = 'var(--accent-green)';
+        verdictEl.innerHTML = `🚀 <strong>Batched Cloud GPU Pod Wins (saves ${{diffFmt}}):</strong> At <strong>${{dutyPct}}% duty cycle</strong> and <strong>${{batchKey}}× vLLM concurrency</strong> (~${{effTokSec.toLocaleString()}} tok/s), renting this pod beats paying per token for ${{modelLink}} (${{apiFmt}}).${{summaryLine}}`;
+      }}
+    }}
   }}
 
   function filterGpuVram(minGb, btn) {{
@@ -2505,6 +2663,7 @@ def build_gpu_page(config, updated_str):
     rows.forEach(r => tbody.appendChild(r));
   }}
 
+  autoSelectApiModelForVram(GPU_CATALOG[0].vram_gb);
   calcGpuBudget();
 </script>
 """
@@ -3598,7 +3757,7 @@ def main():
         f.write(vram_hub_html)
 
     # 5. Build Cloud GPU comparison page
-    gpu_html = build_gpu_page(config, updated_str)
+    gpu_html = build_gpu_page(models, config, updated_str)
     with open(os.path.join(DIST_DIR, "gpu-cloud-pricing.html"), "w", encoding="utf-8") as f:
         f.write(gpu_html)
 
