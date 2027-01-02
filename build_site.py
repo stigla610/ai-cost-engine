@@ -2317,8 +2317,15 @@ def build_gpu_page(models, config, updated_str):
     ]
     api_open_models = []
     seen_api_slugs = set()
-    for lo, hi in size_buckets:
+    bucket_medians = []
+    for b_idx, (lo, hi) in enumerate(size_buckets):
         in_bucket = [m for m in open_api_pool if lo <= m["params_b"] < hi]
+        if in_bucket:
+            in_vals = sorted(m["input_1m"] for m in in_bucket)
+            out_vals = sorted(m["output_1m"] for m in in_bucket)
+            bucket_medians.append((in_vals[len(in_vals) // 2], out_vals[len(out_vals) // 2]))
+        else:
+            bucket_medians.append((0.0, 0.0))
         seen_provs = set()
         picked = 0
         for m in in_bucket:
@@ -2347,6 +2354,13 @@ def build_gpu_page(models, config, updated_str):
                 api_open_models.append(m)
                 seen_api_slugs.add(m["slug"])
     api_open_models = api_open_models[:30]
+
+    def get_bucket_median(params_b):
+        for b_idx, (lo, hi) in enumerate(size_buckets):
+            if lo <= params_b < hi:
+                return bucket_medians[b_idx]
+        return (0.0, 0.0)
+
     api_open_models_json = json.dumps([
         {
             "name": m["name"],
@@ -2354,6 +2368,8 @@ def build_gpu_page(models, config, updated_str):
             "paramsB": m["params_b"],
             "in1m": m["input_1m"],
             "out1m": m["output_1m"],
+            "medIn1m": round(max(get_bucket_median(m["params_b"])[0], m["input_1m"] * 1.5), 4),
+            "medOut1m": round(max(get_bucket_median(m["params_b"])[1], m["output_1m"] * 1.5), 4),
         }
         for m in api_open_models
     ])
@@ -2458,8 +2474,8 @@ def build_gpu_page(models, config, updated_str):
         <div id="gpuCalcSpeed" style="font-size:0.8rem;color:var(--muted);margin-top:4px;">—</div>
       </div>
       <div style="padding:14px;border-radius:10px;background:#0b0f19;border:1px solid var(--border);">
-        <div style="font-size:0.8rem;color:var(--muted);margin-bottom:4px;">Option 1: Pay-Per-Token API</div>
-        <strong id="gpuCalcApiMonthly" style="font-size:1.3rem;color:var(--accent);">$0.00/mo</strong>
+        <div style="font-size:0.8rem;color:var(--muted);margin-bottom:4px;">Option 1: Pay-Per-Token API (Low-Med Range)</div>
+        <strong id="gpuCalcApiMonthly" style="font-size:1.2rem;color:var(--accent);">$0.00 - $0.00/mo</strong>
         <div id="gpuCalcApiBreakdown" style="font-size:0.8rem;color:var(--muted);margin-top:4px;">—</div>
       </div>
       <div style="padding:14px;border-radius:10px;background:#0b0f19;border:1px solid var(--border);">
@@ -2617,26 +2633,33 @@ def build_gpu_page(models, config, updated_str):
     const verdictEl = document.getElementById('gpuThreeWayVerdict');
 
     if (apiModel && apiMoEl && apiBrEl && verdictEl) {{
-      const apiMonthlyUsd = (inM * apiModel.in1m) + (outM * apiModel.out1m);
-      const apiFmt = '$' + apiMonthlyUsd.toLocaleString(undefined, {{minimumFractionDigits: 2, maximumFractionDigits: 2}}) + '/mo';
-      const podFmt = '$' + monthlyCost.toLocaleString(undefined, {{minimumFractionDigits: 2, maximumFractionDigits: 2}}) + '/mo';
-      const diffUsd = Math.abs(monthlyCost - apiMonthlyUsd);
-      const diffFmt = '$' + diffUsd.toLocaleString(undefined, {{minimumFractionDigits: 2, maximumFractionDigits: 2}}) + '/mo';
+      const fmtUsd = (v) => '$' + v.toLocaleString(undefined, {{minimumFractionDigits: 2, maximumFractionDigits: 2}});
+      const medIn = (apiModel.medIn1m && apiModel.medIn1m > apiModel.in1m) ? apiModel.medIn1m : apiModel.in1m * 1.5;
+      const medOut = (apiModel.medOut1m && apiModel.medOut1m > apiModel.out1m) ? apiModel.medOut1m : apiModel.out1m * 1.5;
+      const apiLowUsd = (inM * apiModel.in1m) + (outM * apiModel.out1m);
+      const apiMedUsd = (inM * medIn) + (outM * medOut);
+      const apiLowFmt = fmtUsd(apiLowUsd);
+      const apiMedFmt = fmtUsd(apiMedUsd);
+      const podFmt = fmtUsd(monthlyCost) + '/mo';
 
-      apiMoEl.textContent = apiFmt;
-      apiBrEl.textContent = `${{outM.toFixed(1)}}M out + ${{inM.toFixed(1)}}M in ($0 idle)`;
+      apiMoEl.textContent = `${{apiLowFmt}} - ${{apiMedFmt}}/mo`;
+      apiBrEl.textContent = `${{outM.toFixed(1)}}M out + ${{inM.toFixed(1)}}M in · budget to regional/SLA ($0 idle)`;
 
       const modelLink = `<a href="models/${{escGpuHtml(apiModel.slug)}}.html"><strong>${{escGpuHtml(apiModel.name)}}</strong></a>`;
-      const summaryLine = `<div style="margin-top:6px;font-size:0.83rem;color:var(--muted);">3-Way Summary: <strong>API</strong> ${{apiFmt}} (${{outM.toFixed(1)}}M out + ${{inM.toFixed(1)}}M in on ${{modelLink}}) · <strong>Cloud Pod</strong> ${{podFmt}} ($${{per1m.toFixed(2)}}/1M out) · <strong>Buy</strong> ~$${{capex.toLocaleString()}} upfront (~${{paybackMonths.toFixed(1)}} mo payback).</div>`;
+      const summaryLine = `<div style="margin-top:6px;font-size:0.83rem;color:var(--muted);">3-Way Summary: <strong>API</strong> ${{apiLowFmt}} - ${{apiMedFmt}}/mo (${{outM.toFixed(1)}}M out + ${{inM.toFixed(1)}}M in on ${{modelLink}}) · <strong>Cloud Pod</strong> ${{podFmt}} ($${{per1m.toFixed(2)}}/1M out) · <strong>Buy</strong> ~$${{capex.toLocaleString()}} upfront (~${{paybackMonths.toFixed(1)}} mo payback).</div>`;
 
-      if (apiMonthlyUsd < monthlyCost) {{
+      if (apiMedUsd < monthlyCost) {{
         verdictEl.style.background = 'rgba(56,189,248,0.12)';
         verdictEl.style.borderColor = 'var(--accent)';
-        verdictEl.innerHTML = `💡 <strong>Pay-Per-Token API Wins (saves ${{diffFmt}}):</strong> At <strong>${{dutyPct}}% duty cycle</strong> and <strong>${{batchKey}}× batch concurrency</strong>, a hosted endpoint for ${{modelLink}} beats renting a dedicated pod because idle minutes cost $0. Raise duty cycle or vLLM batch concurrency to see when the pod crosses over.${{summaryLine}}`;
+        verdictEl.innerHTML = `💡 <strong>Pay-Per-Token API Wins (saves ${{fmtUsd(monthlyCost - apiMedUsd)}} - ${{fmtUsd(monthlyCost - apiLowUsd)}}/mo):</strong> At <strong>${{dutyPct}}% duty cycle</strong> and <strong>${{batchKey}}× batch concurrency</strong>, even median regional/SLA endpoints for ${{modelLink}} beat renting a dedicated pod because idle minutes cost $0.${{summaryLine}}`;
+      }} else if (apiLowUsd < monthlyCost && monthlyCost <= apiMedUsd) {{
+        verdictEl.style.background = 'rgba(245,158,11,0.12)';
+        verdictEl.style.borderColor = 'var(--warn)';
+        verdictEl.innerHTML = `⚖️ <strong>Crossover Zone (Depends on Provider / Region):</strong> Budget endpoints (${{apiLowFmt}}/mo) beat renting this pod (${{podFmt}}), while typical regional/SLA providers (~${{apiMedFmt}}/mo) cost more than the pod at <strong>${{dutyPct}}% duty cycle</strong> and <strong>${{batchKey}}× batch</strong>.${{summaryLine}}`;
       }} else {{
         verdictEl.style.background = 'rgba(16,185,129,0.12)';
         verdictEl.style.borderColor = 'var(--accent-green)';
-        verdictEl.innerHTML = `🚀 <strong>Batched Cloud GPU Pod Wins (saves ${{diffFmt}}):</strong> At <strong>${{dutyPct}}% duty cycle</strong> and <strong>${{batchKey}}× vLLM concurrency</strong> (~${{effTokSec.toLocaleString()}} tok/s), renting this pod beats paying per token for ${{modelLink}} (${{apiFmt}}).${{summaryLine}}`;
+        verdictEl.innerHTML = `🚀 <strong>Batched Cloud GPU Pod Wins (saves ${{fmtUsd(apiLowUsd - monthlyCost)}} - ${{fmtUsd(apiMedUsd - monthlyCost)}}/mo):</strong> At <strong>${{dutyPct}}% duty cycle</strong> and <strong>${{batchKey}}× vLLM concurrency</strong> (~${{effTokSec.toLocaleString()}} tok/s), renting this pod beats even the lowest live pay-per-token endpoint for ${{modelLink}}.${{summaryLine}}`;
       }}
     }}
   }}
